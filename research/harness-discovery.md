@@ -225,3 +225,67 @@ No Nix location appears in that list: neither `/etc/profiles/per-user/$USER/bin`
    config signature.
 6. **Nothing is needed for `$TMUX` or sockets.** Omnigent never reads `$TMUX` when it
    detects tmux, and it runs its own `-S` sockets.
+
+## 6. claude-sdk and the SDK's bundled `claude` binary
+
+v0.27.0's `uv.lock` pins `claude-agent-sdk` 0.2.190 (`uv.lock:750-752`). `pyproject.toml:113`
+only asks for `>=0.1.62`. The SDK citations below are from
+anthropics/claude-agent-sdk-python tag `v0.2.190` (commit
+`ffa7c116e4b18aefad5c3683b2222df2b5094277`). That wheel bundles Claude Code 2.1.337
+(`src/claude_agent_sdk/_cli_version.py:3`).
+
+### The order the claude-sdk harness uses (`omnigent/inner/claude_sdk_executor.py`)
+
+1. **`_find_system_claude()`** (`:1860-1870`): `resolve_cli_binary("claude", env_var="OMNIGENT_CLAUDE_PATH")`
+   (`:1125`). That means `OMNIGENT_CLAUDE_PATH` first, then `PATH`, then the fallback dirs
+   from section 2. The executor calls this first. Its comment says it prefers the system
+   CLI because "the bundled CLI may be older" (`:3038-3043`).
+2. **Only if nothing was found and the spec is sandboxed** (`sandbox.type != "none"`), it
+   uses `_find_bundled_claude()`, which is `claude_agent_sdk/_bundled/claude`
+   (`:3045-3051`, `:1873-1880`). If that is missing too, it raises `OSError`.
+3. When a path was found, it is passed as `options.cli_path`, possibly through a sandbox
+   launcher (`:3069-3111`, `:4938-4939`). Compaction uses the same `options`
+   (`omnigent/inner/claude_compaction.py:148-166`).
+4. **Otherwise (no system claude, not sandboxed) `cli_path` is left unset and the SDK picks
+   the binary itself.** `SubprocessCLITransport._find_cli` tries **the bundled binary
+   first**, then `shutil.which("claude")`, then `~/.npm-global/bin`, `/usr/local/bin`,
+   `~/.local/bin`, `~/node_modules/.bin`, `~/.yarn/bin` and `~/.claude/local`
+   (`src/claude_agent_sdk/_internal/transport/subprocess_cli.py:320-391`). Because omnigent
+   has already done step 1, the SDK reaching `PATH` here can only find something in the
+   rare case that omnigent's lookup missed it.
+
+The SDK's `cli_path` option has no omnigent config knob of its own. `OMNIGENT_CLAUDE_PATH`
+is how you set it. The SDK only **warns** about an old CLI, below a minimum of 2.0.0
+(`subprocess_cli.py:43`, `:1244-1250`). Picker readiness for `claude-sdk` checks only
+credentials and never a binary (`omnigent/onboarding/harness_readiness.py:903-937`).
+
+### The bundled binary does not run on NixOS as shipped
+
+The pilot's uv install has `claude_agent_sdk` **0.2.205**: `uv tool install` ignores
+upstream's lock. Its `_bundled/claude` is 326 MB and reports Claude Code 2.1.358 in
+`claude.version`. Its ELF interpreter is `/lib64/ld-linux-x86-64.so.2`, and running
+`--version` fails with NixOS's stub-ld error, exit 127. This was observed on 2026-12-29.
+Unless our build runs autoPatchelf on it, the bundled CLI is already unusable on the
+target hosts.
+
+### Can the package drop it?
+
+**Yes, as long as a real `claude` is reachable.**
+
+- With nixpkgs `claude-code` on the daemon's `PATH`, or `OMNIGENT_CLAUDE_PATH` pointing
+  at it, step 1 always wins. In that case the bundled file is never consulted, sandboxed
+  or not. nixpkgs-unstable has `claude-code` 2.1.358 today, which is above omnigent's
+  native floor of 2.1.161.
+- Without any system claude:
+  - Today, the SDK picks the bundled binary, which dies with stub-ld.
+  - After removal, the SDK raises `CLINotFoundError`. omnigent maps that to a
+    non-retryable error (`omnigent/runtime/harnesses/_executor_adapter.py:1671-1680`),
+    and sandboxed specs raise `OSError("Sandboxed Claude requires a system or SDK-bundled CLI")`.
+  - Either way it fails; the removal just makes the error clearer.
+
+So deleting `claude_agent_sdk/_bundled/claude` (about 313 MiB) is safe and loses nothing
+that works. The module should then document that claude-sdk needs `claude` on `PATH`. The
+optional alternative is to set `OMNIGENT_CLAUDE_PATH=${claude-code}/bin/claude` in the
+wrapper. But that would force our pinned claude-code over the user's own, so leaving it to
+`PATH` is better. Not checked: whether a uv2nix build would autoPatchelf the bundled
+binary into something that works.
