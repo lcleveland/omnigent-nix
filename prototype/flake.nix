@@ -17,10 +17,19 @@
       inputs.uv2nix.follows = "uv2nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    impermanence.url = "github:nix-community/impermanence";
   };
 
   outputs =
-    { nixpkgs, pyproject-nix, uv2nix, pyproject-build-systems, ... }:
+    {
+      self,
+      nixpkgs,
+      pyproject-nix,
+      uv2nix,
+      pyproject-build-systems,
+      impermanence,
+      ...
+    }:
     let
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
@@ -36,5 +45,9 @@
     in
     {
       packages.x86_64-linux.default = pythonSet.mkVirtualEnv "omnigent-env" workspace.deps.default;
+      nixosModules.default = ./module.nix;
+      checks.x86_64-linux.impermanence = pkgs.testers.runNixOSTest (
+        import ./impermanence-test.nix { inherit self impermanence; }
+      );
     };
 }
