@@ -30,7 +30,7 @@
     }:
     let
       inherit (nixpkgs) lib;
-      system = "x86_64-linux";
+      system = "x86_64-linux"; # shortcut: x86_64-linux only (all owner hosts); add systems if a consumer needs one
       pkgs = nixpkgs.legacyPackages.${system};
 
       workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
@@ -118,20 +118,22 @@
         in
         {
           features-known = featureCheck [ "factory" ];
+          # Grep for our own flag name, not upstream's wording, so a reworded error can't break CI.
           features-unknown = pkgs.runCommand "omnigent-features-unknown" { } ''
-            grep -F "unknown feature" ${
+            grep -F no_such_flag ${
               pkgs.testers.testBuildFailure (featureCheck [ "no_such_flag" ])
             }/testBuildFailure.log
             touch $out
           '';
 
-          # Only the two CLIs are exposed, the SDK's bundled claude (stub-ld on NixOS) is gone,
-          # and nixpkgs tmux comes first on PATH (the tuios shim fails `tmux -V`).
+          # Only the two CLIs, no bundled claude, and nixpkgs tmux wins over a tmux shim on PATH.
           package-surface = pkgs.runCommand "omnigent-package-surface" { } ''
             test "$(ls ${omnigent}/bin | tr '\n' ' ')" = "omni omnigent "
-            ! find -L ${omnigent} -path '*claude_agent_sdk/_bundled/claude' | grep -q .
+            test -z "$(find -L ${venv} -path '*claude_agent_sdk/_bundled/claude')"
             PATH= ${omnigent}/bin/omni --version | grep -F ${pythonSet.omnigent.version}
-            grep -F '${pkgs.tmux}/bin' ${omnigent}/bin/omni
+            mkdir shim && printf '#!/bin/sh\nexit 1\n' > shim/tmux && chmod +x shim/tmux
+            setpath=$(grep -e '^PATH' -e '^export PATH' ${omnigent}/bin/omni)
+            test "$(PATH=$PWD/shim; eval "$setpath"; command -v tmux)" = ${pkgs.tmux}/bin/tmux
             touch $out
           '';
         };

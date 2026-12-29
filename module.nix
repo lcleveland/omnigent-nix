@@ -44,18 +44,16 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
-    # sessionVariables reach every login (PAM), so shells agree; a mismatch makes `omni`
-    # kill and respawn its daemon.
-    environment.sessionVariables = {
-      OMNIGENT_NO_UPDATE_CHECK = "1";
-      DO_NOT_TRACK = "1";
-    }
-    // lib.optionalAttrs (cfg.features != [ ]) { OMNIGENT_FEATURES = features; };
+    # Every login gets the same flags (PAM); shells that disagree make `omni` respawn its daemon.
+    environment.sessionVariables = lib.mkIf (cfg.features != [ ]) { OMNIGENT_FEATURES = features; };
 
     # Validate with upstream's own resolver; retired names only warn.
     system.checks = lib.optional (cfg.features != [ ]) (
       pkgs.runCommand "omnigent-features-check" { } ''
-        ${cfg.package.venv}/bin/python -c 'from omnigent.server.feature_flags import resolve_feature_flags; resolve_feature_flags({"OMNIGENT_FEATURES": "${features}"})'
+        ${
+          cfg.package.venv
+            or (throw "programs.omnigent.features needs a package with passthru.venv, like this flake's")
+        }/bin/python -c 'from omnigent.server.feature_flags import resolve_feature_flags; resolve_feature_flags({"OMNIGENT_FEATURES": "${features}"})'
         touch $out
       ''
     );

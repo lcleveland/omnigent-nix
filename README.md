@@ -36,8 +36,12 @@ Outputs: `packages.x86_64-linux.default`, `overlays.default` (`pkgs.omnigent`),
   Exporting `OMNIGENT_FEATURES` by hand overrides this and restarts the daemon.
 - `programs.omnigent.persistedHomePaths` (read-only): `[ ".omnigent" "omnigent-projects" ]`.
 
-The update check and telemetry are off (`OMNIGENT_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`).
-`omni upgrade` refuses on this install; update by bumping the flake.
+The `omni`/`omnigent` wrappers default the update check and telemetry to off
+(`OMNIGENT_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`, only for omnigent; export them to override).
+`omni upgrade` refuses on this install; update by bumping the flake. A running daemon keeps the
+flags and `PATH` it started with until `omni stop`. tiktoken caches its encoding in `/tmp`, so
+on a tmpfs root it is downloaded again after each reboot (first use offline fails); don't point
+`TIKTOKEN_CACHE_DIR` into the Nix store.
 
 ## Impermanence
 
@@ -57,8 +61,9 @@ or with plain nix-community/impermanence:
 environment.persistence."/persist".users.<name>.directories = config.programs.omnigent.persistedHomePaths;
 ```
 
-Don't also list `.omnigent` yourself: impermanence fails on duplicate paths. Harness state
-(`~/.claude`, `~/.codex`, ...) belongs to those tools; itera already persists `~/.claude`.
+Don't also list `.omnigent` yourself: impermanence fails on duplicate paths. This flake does not
+persist harness state (`~/.claude`, `~/.codex`, ...): that belongs to those tools. itera already
+persists `~/.claude`; add `.codex` yourself if you use codex.
 
 Secrets: with a secret service running (itera enables gnome-keyring, persisted under
 `~/.local/share`) provider keys go to the keyring; without one, to `~/.omnigent/secrets.json`.
@@ -85,6 +90,7 @@ If the PR's lock is stale (CI's `uv lock --check` fails), relock:
 nix shell nixpkgs#uv nixpkgs#python313 -c uv lock --upgrade-package omnigent --python-preference only-system
 ```
 
-Then in your system flake: `nix flake update omnigent-nix`, push, rebuild. A NixOS rollback does
+Then in your system flake (for lcleveland, itera.personal, which pulls from GitHub):
+`nix flake update omnigent-nix`, push, and run `itera update` (or `nixos-rebuild`) on each host. A NixOS rollback does
 not roll back `~/.omnigent/chat.db` (upstream migrates it on start); snapshot `/persist` first if
 you may need to go back.

@@ -14,7 +14,7 @@ jobs:
       - uses: cachix/install-nix-action@v32
       # A stale uv.lock still builds and silently ships the old omnigent.
       - name: uv.lock is current
-        run: nix shell nixpkgs#uv nixpkgs#python313 -c uv lock --check --python-preference only-system
+        run: nix shell --inputs-from . nixpkgs#uv nixpkgs#python313 -c uv lock --check --python-preference only-system
       - name: formatting
         run: nix fmt -- --ci
       - name: flake check
