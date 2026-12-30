@@ -71,7 +71,8 @@
         # lists jcode's models for New Chat.
         ./patches/py/jcode-acp-model.patch
         # omnigent-ai/omnigent#7633: hermes launch model picker, vendored because its connect.py
-        # hunk only applies with fuzz, plus ours: the pick's provider goes out as --provider.
+        # hunk only applies with fuzz, plus ours: the pick's provider goes out as --provider, and
+        # with no hermes cache the list falls back to hermes's own snapshot (#38).
         # Web half in patches/web/.
         ./patches/py/7633-hermes-models.patch
         # omnigent-ai/omnigent#7502: opencode launch model picker, reworked because the PR calls a
@@ -575,6 +576,19 @@
             # Ours: Copilot sessions get the in-session picker; the next turn takes the pick.
             from omnigent.server.routes._sessions.orchestration import _fetch_model_options
             assert "copilot_model_listing" in inspect.getsource(mr) and "\"copilot\"" in inspect.getsource(_fetch_model_options)
+            '
+            # Ours (#38): with no hermes config or cache, the picker lists hermes's own snapshot for
+            # the provider hermes resolves; no provider means no list, never a broken one.
+            mkdir hermes-empty hermes-keyed
+            PATH=${(harnessPackages pkgsUnfree).hermes}/bin:$PATH ${venv}/bin/python -c '
+            import os
+            from pathlib import Path
+            from omnigent.harnesses.hermes_native.models import hermes_native_model_options as opts
+            assert opts(hermes_home=Path("hermes-empty").absolute()) == []
+            os.environ["OPENROUTER_API_KEY"] = "sk-or-nix"
+            rows = opts(hermes_home=Path("hermes-keyed").absolute())
+            assert rows and all(r["id"].startswith("openrouter/") for r in rows), rows
+            assert [r["id"] for r in rows if r.get("default")] == ["openrouter/z-ai/glm-5.3"], rows
             '
             # Ours (#32): Codex routed to a local provider lists that provider's models (New Chat,
             # the launch pick check, the in-session list); other providers keep Codex's catalogue.
