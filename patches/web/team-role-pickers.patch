@@ -1,0 +1,525 @@
+Ours, future upstream PR: Agent teams role settings suggest the role agent's models and efforts
+(useHarnessModels, nativeEffortOptions) and list only agents the host can run as a role; the New
+session picker hides harnesses the host can't run by default (harnessUnusableOnHost; omnigent-nix #38).
+
+diff --git a/web/src/lib/harnessSetup.ts b/web/src/lib/harnessSetup.ts
+index 3e0f15a..1679d3e 100644
+--- a/web/src/lib/harnessSetup.ts
++++ b/web/src/lib/harnessSetup.ts
+@@ -114,6 +114,15 @@ function harnessReadinessResult(
+   };
+ }
+ 
++/** Whether *harness* is known not to launch on *host*: pickers hide it unless it's the selection. */
++export function harnessUnusableOnHost(
++  harness: string | null | undefined,
++  host: Host | undefined | null,
++): boolean {
++  const readiness = harnessReadinessOnHost(harness, host);
++  return !readiness.selectable && readiness.fallbackRelevant;
++}
++
+ /** Resolve selection and fallback behavior from one host readiness value. */
+ export function harnessReadinessOnHost(
+   harness: string | null | undefined,
+diff --git a/web/src/lib/harnessVisibilityPreferences.test.ts b/web/src/lib/harnessVisibilityPreferences.test.ts
+index 9092f67..372a210 100644
+--- a/web/src/lib/harnessVisibilityPreferences.test.ts
++++ b/web/src/lib/harnessVisibilityPreferences.test.ts
+@@ -11,11 +11,9 @@ afterEach(() => {
+ });
+ 
+ describe("harnessVisibilityPreferences", () => {
+-  it("defaults to off (show every harness) when nothing is stored", () => {
+-    // Opt-in: with no stored preference the picker keeps surfacing harnesses to
+-    // set up, so read must report the feature off.
+-    expect(DEFAULT_HIDE_UNCONFIGURED_HARNESSES).toBe(false);
+-    expect(readHideUnconfiguredHarnesses()).toBe(false);
++  it("defaults to on (hide unusable harnesses) when nothing is stored", () => {
++    expect(DEFAULT_HIDE_UNCONFIGURED_HARNESSES).toBe(true);
++    expect(readHideUnconfiguredHarnesses()).toBe(true);
+   });
+ 
+   it("round-trips both boolean values", () => {
+@@ -50,6 +48,6 @@ describe("harnessVisibilityPreferences", () => {
+       throw new Error("access denied");
+     });
+     expect(() => writeHideUnconfiguredHarnesses(true)).not.toThrow();
+-    expect(readHideUnconfiguredHarnesses()).toBe(false);
++    expect(readHideUnconfiguredHarnesses()).toBe(true);
+   });
+ });
+diff --git a/web/src/lib/harnessVisibilityPreferences.ts b/web/src/lib/harnessVisibilityPreferences.ts
+index b4d8317..10fc8fa 100644
+--- a/web/src/lib/harnessVisibilityPreferences.ts
++++ b/web/src/lib/harnessVisibilityPreferences.ts
+@@ -1,21 +1,19 @@
+ // Persisted, per-device preference for which harnesses the new-chat picker
+ // shows.
+ //
+-// The picker normally lists every harness and badges the ones that aren't set
+-// up on the selected host ("needs setup" / "binary missing" / "needs auth").
+-// When this opt-in preference is on, those unconfigured harnesses are hidden
+-// instead of badged, so the picker only offers harnesses that can actually
+-// launch on the chosen host. It's a device-local UI filter — no account or
++// By default the picker only offers harnesses that can actually launch on the
++// chosen host (omnigent-nix #38); turning this preference off lists every
++// harness and badges the ones that aren't set up ("needs setup" / "needs auth"). It's a device-local UI filter — no account or
+ // host state is changed — so it lives in localStorage like the other
+ // `*Preferences` helpers.
+ 
+ const STORAGE_KEY = "omnigent:hide-unconfigured-harnesses";
+ 
+-export const DEFAULT_HIDE_UNCONFIGURED_HARNESSES = false;
++export const DEFAULT_HIDE_UNCONFIGURED_HARNESSES = true;
+ 
+ /**
+  * Read the persisted "hide unconfigured harnesses" preference. Returns the
+- * default (off) when nothing is stored, on a server render (no `window`), or
++ * default (on) when nothing is stored, on a server render (no `window`), or
+  * when the stored value is malformed — never throws, so a corrupt entry can't
+  * break the app.
+  */
+diff --git a/web/src/pages/SettingsPage.tsx b/web/src/pages/SettingsPage.tsx
+index 4ac24ad..8efc5df 100644
+--- a/web/src/pages/SettingsPage.tsx
++++ b/web/src/pages/SettingsPage.tsx
+@@ -1127,7 +1127,7 @@ function ColorThemeControl() {
+ /**
+  * Opt-in filter for the new-chat harness picker: when on, harnesses that
+  * aren't set up on the selected host (missing CLI / auth) are hidden instead
+- * of badged. Off by default so the picker keeps surfacing harnesses to set up.
++ * of badged. On by default, so first runs only see harnesses that launch.
+  * Fails open — with no connected host or readiness info, nothing is hidden.
+  */
+ function HideUnconfiguredHarnessesControl() {
+diff --git a/web/src/projectHome/FactoryIdentitySettings.tsx b/web/src/projectHome/FactoryIdentitySettings.tsx
+index 56c2e2b..b896699 100644
+--- a/web/src/projectHome/FactoryIdentitySettings.tsx
++++ b/web/src/projectHome/FactoryIdentitySettings.tsx
+@@ -2,9 +2,10 @@
+ // Managers change how its sessions think and spend; only the owner changes
+ // what runs with their credentials and where, and no mode that skips approval.
+ 
+-import type { ReactNode } from "react";
++import { useId, type ReactNode } from "react";
+ import { ComposerAgentIcon } from "@/components/ComposerAgentIcon";
+ import { Button } from "@/components/ui/button";
++import { nativeEffortOptions } from "@/components/HarnessConfigControls";
+ import { Input } from "@/components/ui/input";
+ import {
+   Select,
+@@ -14,7 +15,10 @@ import {
+   SelectValue,
+ } from "@/components/ui/select";
+ import { useProjectConfig } from "@/hooks/useConversations";
+-import { useAvailableAgents } from "@/hooks/useAvailableAgents";
++import { useAvailableAgents, type AvailableAgent } from "@/hooks/useAvailableAgents";
++import { useHarnessModels } from "@/hooks/useHarnessModels";
++import { useHosts } from "@/hooks/useHosts";
++import { harnessUnusableOnHost } from "@/lib/harnessSetup";
+ import type { ProjectIdentity } from "@/lib/factoryApi";
+ import { selectableSessionAgents } from "@/lib/agentGrouping";
+ import { CLAUDE_NATIVE_PERMISSION_MODES } from "@/lib/claudePermissionMode";
+@@ -188,6 +192,23 @@ export function IdentitySessionSettings({
+     : configuredByOwner;
+   const set = (key: string, value: unknown) => onChange(withOverride(overrides, key, value));
+   const text = (key: string) => (typeof overrides[key] === "string" ? overrides[key] : "");
++  // Suggest the role's harness's models and efforts, as the new-session picker offers them.
++  const projectConfig = useProjectConfig(projectId).data;
++  const roleAgentId = agentId || projectConfig?.agent_id || "";
++  // Only the owner sees the agent list; others go by the server's effective harness.
++  const roleAgent = useAvailableAgents({
++    enabled: owner,
++    pinnedAgentIds: roleAgentId ? [roleAgentId] : [],
++  }).data?.find((agent) => agent.id === roleAgentId);
++  const harness = canonicalNativeHarness(
++    (permission?.effective_harness ??
++      (typeof overrides.harness === "string" ? overrides.harness : projectConfig?.harness)) ||
++      roleAgent?.harness ||
++      nativeCodingAgentForAvailableAgent(roleAgent)?.harness ||
++      "",
++  );
++  const models = useHarnessModels(harness);
++  const efforts = nativeEffortOptions(harness, models, text("model")) ?? [];
+   return (
+     <fieldset
+       className={cn(
+@@ -222,12 +243,14 @@ export function IdentitySessionSettings({
+         <TextSetting
+           label="Model"
+           value={text("model")}
++          options={models.map((model) => ({ value: model.id, label: model.displayName }))}
+           readOnly={!canEdit}
+           onChange={(value) => set("model", value)}
+         />
+         <TextSetting
+           label="Effort"
+           value={text("effort")}
++          options={efforts}
+           readOnly={!canEdit}
+           onChange={(value) => set("effort", value)}
+         />
+@@ -269,17 +292,21 @@ export function IdentitySessionSettings({
+   );
+ }
+ 
++/** A free-text setting; *options* become typeable suggestions (a native datalist). */
+ function TextSetting({
+   label,
+   value,
+   readOnly,
+   onChange,
++  options = [],
+ }: {
+   label: string;
+   value: string;
+   readOnly: boolean;
+   onChange: (value: string) => void;
++  options?: { value: string; label?: string }[];
+ }) {
++  const listId = useId();
+   return (
+     <label className="flex flex-col gap-1">
+       <span>{label}</span>
+@@ -289,11 +316,19 @@ function TextSetting({
+         maxLength={200}
+         readOnly={readOnly}
+         placeholder="Project default"
++        list={options.length > 0 ? listId : undefined}
+         onChange={(event) => onChange(event.target.value)}
+         onBlur={() => {
+           if (!readOnly && value !== value.trim()) onChange(value.trim());
+         }}
+       />
++      {options.length > 0 && (
++        <datalist id={listId}>
++          {options.map((option) => (
++            <option key={option.value} value={option.value} label={option.label} />
++          ))}
++        </datalist>
++      )}
+     </label>
+   );
+ }
+@@ -443,6 +478,18 @@ function OwnerSettings({
+     (permission?.available_permission_modes !== undefined
+       ? !permission.available_permission_modes.includes(displayedMode)
+       : resolved && Boolean(harness) && !modes.some((option) => option.value === displayedMode));
++  // Only agents this host can run as a role; the saved one stays, marked, so nothing silently changes.
++  const host = useHosts().data?.find((h) => h.status === "online");
++  // An agent with no known harness (a bare custom one) stays: nothing says it can't run.
++  const unusable = (agent: AvailableAgent) => {
++    const own = harnessOf(agent.id);
++    if (!own) return false;
++    const target = canonicalNativeHarness(own);
++    return (
++      harnessUnusableOnHost(own, host) ||
++      (target.endsWith("-native") && identityPermissionModes(target, roleModes).length === 0)
++    );
++  };
+   const defaultAgent = agentFor(projectConfig?.agent_id || "");
+   const agentOptions = [
+     {
+@@ -450,11 +497,13 @@ function OwnerSettings({
+       label: "Project default",
+       icon: defaultAgent ? <ComposerAgentIcon agent={defaultAgent} /> : undefined,
+     },
+-    ...selectableSessionAgents(agents).map((agent) => ({
+-      value: agent.id,
+-      label: agent.display_name || agent.name,
+-      icon: <ComposerAgentIcon agent={agent} />,
+-    })),
++    ...selectableSessionAgents(agents)
++      .filter((agent) => agent.id === ownAgent || !unusable(agent))
++      .map((agent) => ({
++        value: agent.id,
++        label: `${agent.display_name || agent.name}${unusable(agent) ? " (unavailable)" : ""}`,
++        icon: <ComposerAgentIcon agent={agent} />,
++      })),
+   ];
+   if (ownAgent && !agentOptions.some((option) => option.value === ownAgent)) {
+     agentOptions.push({
+diff --git a/web/src/projectHome/FactoryTeamDialog.test.tsx b/web/src/projectHome/FactoryTeamDialog.test.tsx
+index c227d12..9bbc2f4 100644
+--- a/web/src/projectHome/FactoryTeamDialog.test.tsx
++++ b/web/src/projectHome/FactoryTeamDialog.test.tsx
+@@ -469,8 +469,6 @@ describe("a role's session settings", () => {
+       ["Claude Code", "claude"],
+       ["Codex", "codex"],
+       ["Cursor", "cursor"],
+-      ["OpenCode", "opencode"],
+-      ["Pi", "pi"],
+       ["Devin", "devin"],
+     ]) {
+       const option = screen.getByRole("option", { name });
+@@ -481,7 +479,8 @@ describe("a role's session settings", () => {
+     }
+     const custom = screen.getByRole("option", { name: "Custom agent" });
+     expect(custom.querySelector("svg.lucide-bot")).toHaveAttribute("aria-hidden", "true");
+-    expect(screen.getAllByRole("option")).toHaveLength(8);
++    // OpenCode and Pi (undeclared) have no Factory permission mode, so they aren't offered.
++    expect(screen.getAllByRole("option")).toHaveLength(6);
+     expect(recorded.filter((call) => call.path === "/v1/agents")).toHaveLength(1);
+   });
+ 
+diff --git a/web/src/projectHome/TeamRolePickers.test.tsx b/web/src/projectHome/TeamRolePickers.test.tsx
+new file mode 100644
+index 0000000..ff143da
+--- /dev/null
++++ b/web/src/projectHome/TeamRolePickers.test.tsx
+@@ -0,0 +1,195 @@
++// Agent teams role settings and the New session picker offer only what this host can run.
++import type * as Hosts from "@/hooks/useHosts";
++import type * as Conversations from "@/hooks/useConversations";
++import type * as AvailableAgents from "@/hooks/useAvailableAgents";
++import type * as AgentLabels from "@/lib/agentLabels";
++import { useState } from "react";
++import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import userEvent from "@testing-library/user-event";
++import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { TooltipProvider } from "@/components/ui/tooltip";
++import { CapabilitiesProvider } from "@/lib/CapabilitiesContext";
++import { FALLBACK_SERVER_INFO } from "@/lib/capabilities";
++import { StoryQueryRouter } from "@/storybook/StoryProviders";
++import { AgentHarnessPicker } from "@/shell/NewChatDialog";
++import { IdentitySessionSettings } from "./FactoryIdentitySettings";
++
++// The owner's host: hermes runs, opencode isn't installed.
++const HOST = {
++  host_id: "h1",
++  name: "Box",
++  owner: "me",
++  status: "online" as const,
++  configured_harnesses: {
++    "claude-native": true,
++    "codex-native": true,
++    "hermes-native": true,
++    "claude-sdk": true,
++    "opencode-native": "binary-missing",
++  },
++};
++const agent = (id: string, display_name: string, harness: string, name = `${harness}-ui`) => ({
++  id,
++  name,
++  display_name,
++  harness,
++  description: null,
++  skills: [],
++  builtin: true,
++});
++const CLAUDE = agent("ag_claude", "Claude Code", "claude-native");
++const CODEX = agent("ag_codex", "Codex", "codex-native");
++const HERMES = agent("ag_hermes", "Hermes", "hermes-native");
++const OPENCODE = agent("ag_opencode", "OpenCode", "opencode-native");
++const POLLY = agent("ag_polly", "Polly", "claude-sdk", "polly");
++const AGENTS = [CLAUDE, CODEX, HERMES, OPENCODE, POLLY];
++const MODELS: Record<string, object[]> = {
++  "claude-native": [{ id: "claude-opus-5-5", isDefault: true }, { id: "haiku" }],
++  "codex-native": [
++    {
++      id: "gpt-5",
++      isDefault: true,
++      supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
++    },
++  ],
++};
++
++vi.mock("@/hooks/useHosts", async (original) => ({
++  ...(await original<typeof Hosts>()),
++  useHosts: () => ({ data: [HOST] }),
++  useHostModelOptions: (hostId: string | null, harness: string) => ({
++    data: hostId === "h1" ? MODELS[harness] : undefined,
++  }),
++}));
++vi.mock("@/hooks/useAvailableAgents", async (original) => ({
++  ...(await original<typeof AvailableAgents>()),
++  useAvailableAgents: () => ({ data: AGENTS, isSuccess: true, isPlaceholderData: false }),
++}));
++vi.mock("@/hooks/useConversations", async (original) => ({
++  ...(await original<typeof Conversations>()),
++  useProjectConfig: () => ({ data: {}, isSuccess: true }),
++}));
++vi.mock("@/lib/agentLabels", async (original) => ({
++  ...(await original<typeof AgentLabels>()),
++  useFactoryRoleModes: () => ({}),
++}));
++
++afterEach(() => {
++  cleanup();
++  localStorage.clear();
++});
++
++function Role({ saved }: { saved: string }) {
++  const [agentId, setAgentId] = useState<string | null>(saved);
++  const [overrides, setOverrides] = useState<Record<string, unknown>>({});
++  return (
++    <IdentitySessionSettings
++      projectId="p1"
++      agentId={agentId}
++      overrides={overrides}
++      onChange={setOverrides}
++      onAgentChange={setAgentId}
++      agentSelectionSupported
++      owner
++      canEdit
++    />
++  );
++}
++
++const renderRole = (saved: string) =>
++  render(
++    <QueryClientProvider client={new QueryClient()}>
++      <Role saved={saved} />
++    </QueryClientProvider>,
++  );
++const field = (label: string) => screen.getByRole("combobox", { name: label }) as HTMLInputElement;
++const suggestions = (label: string) =>
++  [...(field(label).list?.querySelectorAll("option") ?? [])].map((o) => o.value);
++async function agentOptions() {
++  fireEvent.pointerDown(screen.getByRole("combobox", { name: "Agent" }), {
++    button: 0,
++    pointerType: "mouse",
++  });
++  return (await screen.findAllByRole("option")).map((option) => option.textContent);
++}
++
++describe("Agent teams role settings", () => {
++  it("suggests the selected agent's models and efforts and keeps a typed value", async () => {
++    renderRole("ag_claude");
++    expect(suggestions("Model")).toEqual(["claude-opus-5-5", "haiku"]);
++    expect(suggestions("Effort")).toEqual(["low", "medium", "high", "xhigh", "max"]);
++    expect(field("Model")).toHaveAttribute("placeholder", "Project default");
++
++    fireEvent.change(field("Model"), { target: { value: "my-own-model" } });
++    expect(field("Model")).toHaveValue("my-own-model");
++
++    await agentOptions();
++    fireEvent.click(screen.getByRole("option", { name: "Codex" }));
++    expect(suggestions("Model")).toEqual(["gpt-5"]);
++    expect(field("Model")).toHaveValue("my-own-model");
++    // Codex efforts are per model, so an unknown typed model offers none.
++    expect(screen.getByRole("textbox", { name: "Effort" })).not.toHaveAttribute("list");
++    fireEvent.change(field("Model"), { target: { value: "gpt-5" } });
++    expect(suggestions("Effort")).toEqual(["low", "high"]);
++  });
++
++  it("lists only agents this host can run as a role, keeping a saved one marked", async () => {
++    renderRole("ag_opencode");
++    const options = await agentOptions();
++    // Hermes runs here but has no Factory permission mode; OpenCode isn't installed.
++    expect(options).toEqual(
++      expect.arrayContaining(["Project default", "Claude Code", "Codex", "Polly"]),
++    );
++    expect(options).not.toContain("Hermes");
++    expect(options).toContain("OpenCode (unavailable)");
++    expect(options).toHaveLength(5);
++  });
++});
++
++function renderPicker(harnessEntries: typeof AGENTS, effectiveAgentId: string | null) {
++  return render(
++    <CapabilitiesProvider info={FALLBACK_SERVER_INFO}>
++      <StoryQueryRouter>
++        <TooltipProvider>
++          <AgentHarnessPicker
++            agentEntries={[]}
++            harnessEntries={harnessEntries}
++            effectiveAgentId={effectiveAgentId}
++            agentLabel="Picker"
++            hasAgents
++            host={HOST}
++            onSelectAgent={() => undefined}
++            pendingAgent={null}
++            pendingAgentId="pending-agent"
++            onSelectPending={() => undefined}
++            onCreateCustomAgent={() => undefined}
++            sandboxSelected={false}
++            allowCreateCustomAgent
++          />
++        </TooltipProvider>
++      </StoryQueryRouter>
++    </CapabilitiesProvider>,
++  );
++}
++const row = (id: string) => screen.queryByTestId(`new-chat-landing-agent-${id}`);
++const openPicker = () => userEvent.click(screen.getByTestId("new-chat-landing-agent-select"));
++
++describe("New session harness picker", () => {
++  it("hides harnesses the host can't run by default; Hermes stays", async () => {
++    renderPicker([HERMES, OPENCODE], null);
++    await openPicker();
++    expect(row(HERMES.id)).not.toBeNull();
++    expect(row(OPENCODE.id)).toBeNull();
++    // Not folded under Other... either.
++    expect(screen.queryByTestId("new-chat-landing-harness-more")).toBeNull();
++  });
++
++  it("keeps a selected unusable harness, marked unavailable", async () => {
++    renderPicker([CLAUDE, OPENCODE], OPENCODE.id);
++    await openPicker();
++    expect(
++      await screen.findByTestId(`new-chat-landing-agent-warning-${OPENCODE.id}`),
++    ).toBeInTheDocument();
++  });
++});
+diff --git a/web/src/shell/NewChatDialog.test.tsx b/web/src/shell/NewChatDialog.test.tsx
+index a628cb2..a418657 100644
+--- a/web/src/shell/NewChatDialog.test.tsx
++++ b/web/src/shell/NewChatDialog.test.tsx
+@@ -239,6 +239,13 @@ vi.mock("./newSessionHome/FactoryHomeIdeas", async (importOriginal) => {
+   };
+ });
+ 
++// These cases badge harnesses that need setup, so hiding stays opt-in here (it's on by default).
++vi.mock("@/lib/harnessVisibilityPreferences", async (original) => ({
++  ...(await original<object>()),
++  readHideUnconfiguredHarnesses: () =>
++    localStorage.getItem("omnigent:hide-unconfigured-harnesses") === "true",
++}));
++
+ describe("ComposerAddMenu", () => {
+   it("groups real actions and opens the existing attachment picker only after selection", () => {
+     const onAttach = vi.fn();
+diff --git a/web/src/shell/NewChatDialog.tsx b/web/src/shell/NewChatDialog.tsx
+index 03a457c..8ebda13 100644
+--- a/web/src/shell/NewChatDialog.tsx
++++ b/web/src/shell/NewChatDialog.tsx
+@@ -188,6 +188,7 @@ import {
+   harnessReadinessOnHost,
+   harnessUnavailableReasonOnHost,
+   harnessUnconfiguredOnHost,
++  harnessUnusableOnHost,
+   harnessWarningBadgeText,
+   isCodexHarness,
+   isNativeCursorHarness,
+@@ -1642,7 +1643,7 @@ export function AgentHarnessPicker({
+     const readiness = harnessReadinessOnHost(agent.harness, host);
+     const blockedReason = blockedReasons?.get(agent.id);
+     const unavailable =
+-      blockedReason !== undefined || (!readiness.selectable && readiness.fallbackRelevant);
++      blockedReason !== undefined || harnessUnusableOnHost(agent.harness, host);
+     const warning =
+       blockedReason !== undefined
+         ? "No models available"
+@@ -1718,8 +1719,7 @@ export function AgentHarnessPicker({
+     const unavailableIds = new Set<string>();
+     for (const agent of harnessEntries) {
+       const selected = agent.id === effectiveAgentId;
+-      const readiness = harnessReadinessOnHost(agent.harness, host);
+-      const unavailable = !readiness.selectable && readiness.fallbackRelevant;
++      const unavailable = harnessUnusableOnHost(agent.harness, host);
+       if (!selected && hideUnconfigured && unavailable) continue;
+       // Readiness runs first, so this records only hides that removed an offered row.
+       if (isHiddenEntry(agent)) {
+@@ -1770,8 +1770,7 @@ export function AgentHarnessPicker({
+       if (agent.id === effectiveAgentId || !hideUnconfigured || !harnessIds.has(agent.id)) {
+         return true;
+       }
+-      const readiness = harnessReadinessOnHost(agent.harness, host);
+-      return readiness.selectable || !readiness.fallbackRelevant;
++      return !harnessUnusableOnHost(agent.harness, host);
+     });
+   }, [curatedEntries, harnessEntries, hideUnconfigured, isHiddenEntry, effectiveAgentId, host]);
+   // Why a curated list is empty, which is not always the deployment's doing:

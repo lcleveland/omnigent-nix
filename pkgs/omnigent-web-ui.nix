@@ -30,6 +30,7 @@ stdenvNoCC.mkDerivation (f: {
     ../patches/web/copilot-session-models.patch
     ../patches/web/harness-settings-editor.patch
     ../patches/web/create-agent-model-picker.patch
+    ../patches/web/team-role-pickers.patch
   ];
   pnpmWorkspaces = [ "web" ];
   pnpmDeps = fetchPnpmDeps {
@@ -60,7 +61,7 @@ stdenvNoCC.mkDerivation (f: {
   checkPhase = ''
     runHook preCheck
     NODE_OPTIONS=--max-old-space-size=8192 pnpm --filter web exec tsc -b
-    pnpm --filter web exec vitest run src/pages/settings/HarnessSettingsEditor.test.tsx src/pages/settings/HarnessSettingsPlacement.test.tsx src/shell/CreateAgentModelPicker.test.tsx
+    pnpm --filter web exec vitest run src/pages/settings/HarnessSettingsEditor.test.tsx src/pages/settings/HarnessSettingsPlacement.test.tsx src/shell/CreateAgentModelPicker.test.tsx src/projectHome/TeamRolePickers.test.tsx
     runHook postCheck
   '';
   # Vite's outDir is ../omnigent/server/static/web-ui (web/vite.config.ts).
