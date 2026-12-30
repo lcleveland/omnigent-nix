@@ -58,7 +58,8 @@
               # fallback when no `claude` is on PATH; users bring claude-code from nixpkgs.
               (final: prev: {
                 # Append the no-install overrides (patches/) to omnigent's own modules, so the daemon
-                # and server get them too; grep first so an upstream rename fails the build.
+                # and server get them too; grep first so an upstream rename fails the build. web-ui.py
+                # rewrites the prebuilt web UI's `omni setup` hints the same fail-loud way.
                 omnigent = prev.omnigent.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
                     d=$out/${final.python.sitePackages}/omnigent/onboarding
@@ -68,6 +69,7 @@
                       done
                       cat ${./patches}/$f.py >> $d/$f.py
                     done
+                    ${final.python.interpreter} ${./patches/web-ui.py} $out/${final.python.sitePackages}/omnigent/server/static/web-ui/assets
                   '';
                 });
                 claude-agent-sdk = prev.claude-agent-sdk.overrideAttrs (old: {
@@ -322,6 +324,11 @@
               if printf '%s\n' "$hosthelp" | grep -qE "^  $c( |$)"; then echo "omni host $c still listed"; exit 1; fi
             done
             ${omnigent}/bin/omni host-service-entry --help
+            # The web UI points at the NixOS option, never at the removed `omni setup`.
+            ui=$(find -L ${venv} -path '*omnigent/server/static/web-ui/assets' -type d)
+            # Also covers files web-ui.py doesn't touch (it only rewrites *.js).
+            if grep -rlF 'omni setup' $ui; then echo "web UI still mentions omni setup"; exit 1; fi
+            grep -rqF 'programs.omnigent.harnesses.<family>.enable' $ui
             # Installers are gone in every process (the daemon never runs cli-shim.py).
             ${venv}/bin/python -c '
             from omnigent.onboarding import harness_install as h, extra_install as e
