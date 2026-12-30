@@ -1,0 +1,219 @@
+omnigent-ai/omnigent#7633 (Python half): Hermes launch model picker; the pick and reasoning level travel as --model / --reasoning.
+Rebased onto v0.27.0 + #16043 + #18051: the connect.py branch moved next to the copilot one. Tests dropped. Ours on top: a catalog id's provider prefix goes out as --provider instead of being dropped.
+
+diff --git a/omnigent/harnesses/hermes_native/models.py b/omnigent/harnesses/hermes_native/models.py
+new file mode 100644
+index 0000000..7c6fc93
+--- /dev/null
++++ b/omnigent/harnesses/hermes_native/models.py
+@@ -0,0 +1,147 @@
++"""Pre-launch model options for the native Hermes harness.
++
++Renders the launch-time picker catalog for a host's Hermes Agent: the default
++model from ``~/.hermes/config.yaml`` (``model.default`` + ``model.provider``)
++marked as the default choice, plus Hermes' own cached model catalog
++(``~/.hermes/cache/model_catalog.json`` — the same file ``hermes model``
++maintains) when present. Models from the catalog are qualified
++``<provider>/<model_id>``; the configured default is surfaced first.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++from typing import Any
++
++import yaml
++
++_MAX_CATALOG_MODELS = 400
++
++
++def hermes_home_path(hermes_home: Path | None = None) -> Path:
++    """Resolve the Hermes home directory."""
++    configured = os.environ.get("HERMES_HOME")
++    return hermes_home or (
++        Path(configured).expanduser() if configured else Path.home() / ".hermes"
++    )
++
++
++def _load_yaml(path: Path) -> dict[str, Any] | None:
++    try:
++        loaded = yaml.safe_load(path.read_text())
++    except (OSError, yaml.YAMLError):
++        return None
++    return loaded if isinstance(loaded, dict) else None
++
++
++def _load_json(path: Path) -> dict[str, Any] | None:
++    try:
++        loaded = json.loads(path.read_text())
++    except (OSError, ValueError):
++        return None
++    return loaded if isinstance(loaded, dict) else None
++
++
++def hermes_native_model_options(
++    *,
++    hermes_home: Path | None = None,
++) -> list[dict[str, object]]:
++    """Return the pre-launch Hermes model choices for this host.
++
++    The configured default (``model.default`` under ``model.provider``) is
++    always present and marked ``default``; Hermes' cached picker catalog adds
++    the models ``hermes model`` itself would offer. An absent config or
++    catalog yields an empty list (the picker falls back to no selection).
++    """
++    home = hermes_home_path(hermes_home)
++    config = _load_yaml(home / "config.yaml")
++
++    options: dict[str, dict[str, object]] = {}
++
++    if config is not None:
++        model_block = config.get("model")
++        if isinstance(model_block, dict):
++            default_model = str(model_block.get("default") or "").strip()
++            default_provider = str(model_block.get("provider") or "").strip()
++            if default_model:
++                qualified = (
++                    f"{default_provider}/{default_model}" if default_provider else default_model
++                )
++                options[qualified] = {
++                    "id": qualified,
++                    "model": qualified,
++                    "displayName": default_model,
++                    "default": True,
++                }
++
++    catalog = _load_json(home / "cache" / "model_catalog.json")
++    if catalog is not None:
++        providers = catalog.get("providers")
++        if isinstance(providers, dict):
++            for provider_id, payload in providers.items():
++                entries = payload.get("models") if isinstance(payload, dict) else None
++                if not isinstance(entries, list):
++                    continue
++                for entry in entries[:_MAX_CATALOG_MODELS]:
++                    model_id = (
++                        str(entry.get("id") or "").strip() if isinstance(entry, dict) else ""
++                    )
++                    if not model_id:
++                        continue
++                    qualified = f"{provider_id}/{model_id}"
++                    if qualified in options:
++                        continue
++                    options[qualified] = {
++                        "id": qualified,
++                        "model": qualified,
++                        "displayName": model_id,
++                    }
++
++    return [options[key] for key in sorted(options)]
++
++
++def hermes_launch_args(
++    terminal_launch_args: object,
++    *,
++    model_override: object = None,
++    reasoning_effort: object = None,
++) -> list[str]:
++    """Build the Hermes command line, appending the pre-launch picker's picks.
++
++    Both selections are invocation-scoped in Hermes, so they travel as launch
++    flags: ``model_override`` becomes ``--provider``/``--model`` (a catalog id's
++    ``<provider>/`` qualifier becomes ``--provider``)
++    and ``reasoning_effort`` becomes ``--reasoning``.
++
++    User pass-through args always win: a bare ``-m``/``--model``/``--reasoning``
++    (or their ``=value`` joined form) already present means the user pinned
++    their own launch line, so nothing is injected and the args pass through
++    untouched.
++    """
++    args = [str(arg) for arg in (terminal_launch_args or [])]  # type: ignore[union-attr]
++    pinned_model = any(arg in {"-m", "--model"} or arg.startswith("--model=") for arg in args)
++    pinned_reasoning = any(
++        arg in {"--reasoning"} or arg.startswith("--reasoning=") for arg in args
++    )
++    if model_override and not pinned_model:
++        # Catalog ids are <provider>/<model>; the provider rides along so a pick
++        # outside model.provider runs where it was listed (ours, not in #7633).
++        provider, _, model = str(model_override).partition("/")
++        if not model:  # a bare id: hermes keeps its configured provider
++            provider, model = "", provider
++        pinned_provider = any(a == "--provider" or a.startswith("--provider=") for a in args)
++        if provider and not pinned_provider:
++            args.extend(["--provider", provider])
++        args.extend(["--model", model])
++    if reasoning_effort and not pinned_reasoning:
++        args.extend(["--reasoning", str(reasoning_effort)])
++    return args
++
++
++__all__: list[str] = [
++    "hermes_home_path",
++    "hermes_launch_args",
++    "hermes_native_model_options",
++]
+diff --git a/omnigent/host/connect.py b/omnigent/host/connect.py
+index e8eb549..89de312 100644
+--- a/omnigent/host/connect.py
++++ b/omnigent/host/connect.py
+@@ -5594,6 +5594,29 @@ class HostProcess:
+                 status="failed",
+                 error=copilot_error or "the copilot model listing failed — see the host log",
+             )
++        if harness == "hermes-native":
++            # Render Hermes' own launch choices: the config default plus the
++            # cached picker catalog `hermes model` maintains. No binary probe
++            # is needed — both files are plain JSON/YAML on disk.
++            try:
++                from omnigent.harnesses.hermes_native.models import (
++                    hermes_native_model_options,
++                )
++
++                hermes_models = await asyncio.to_thread(hermes_native_model_options)
++            except Exception:
++                _logger.exception("Failed to resolve pre-launch Hermes model options")
++                return HostModelOptionsResultFrame(
++                    request_id=frame.request_id,
++                    status="failed",
++                    error="failed to resolve Hermes model options",
++                )
++            return HostModelOptionsResultFrame(
++                request_id=frame.request_id,
++                status="ok",
++                models=with_source(hermes_models),
++            )
++
+         if harness != "claude-native":
+             return HostModelOptionsResultFrame(
+                 request_id=frame.request_id,
+diff --git a/omnigent/runner/native/orchestration.py b/omnigent/runner/native/orchestration.py
+index 2d93f1a..85c828a 100644
+--- a/omnigent/runner/native/orchestration.py
++++ b/omnigent/runner/native/orchestration.py
+@@ -4115,6 +4115,7 @@ async def _auto_create_hermes_terminal(
+         write_tmux_target,
+     )
+     from omnigent.harnesses.hermes_native.forwarder import clear_hermes_bridge_state
++    from omnigent.harnesses.hermes_native.models import hermes_launch_args
+     from omnigent.harnesses.hermes_native.status import clear_hermes_status_state
+ 
+     bridge_dir = bridge_dir_for_session_id(session_id)
+@@ -4146,6 +4147,16 @@ async def _auto_create_hermes_terminal(
+     # cursor (clear_hermes_bridge_state above) starts it at that row's first row.
+     launch_epoch_s = time.time()
+     hermes_args = [*(launch_config.terminal_launch_args or [])]
++    # The pre-launch picker's model and reasoning selections reach the TUI as
++    # launch flags (both are invocation-scoped in Hermes; the persistent
++    # choices stay in Hermes' own config). User pass-through args win: a
++    # bare `-m/--model/--reasoning` already in the args means the user pinned
++    # their own launch line.
++    hermes_args = hermes_launch_args(
++        launch_config.terminal_launch_args or [],
++        model_override=launch_config.model_override,
++        reasoning_effort=launch_config.reasoning_effort,
++    )
+     # Resolve the per-session HERMES_HOME early: the fork block below needs it
+     # to place the cloned state.db, and the env block after needs it for the
+     # HERMES_HOME env var.

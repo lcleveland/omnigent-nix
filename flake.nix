@@ -71,6 +71,10 @@
         # shortcut: the host has no jcode model list, so New Chat gets "unsupported"; add a jcode
         # branch to _handle_model_options if upstream takes this.
         ./patches/py/jcode-acp-model.patch
+        # omnigent-ai/omnigent#7633: hermes launch model picker, vendored because its connect.py
+        # hunk only applies with fuzz, plus ours: the pick's provider goes out as --provider.
+        # Web half in patches/web/.
+        ./patches/py/7633-hermes-models.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -403,6 +407,13 @@
             from omnigent.models.model_override import harness_supports_model_override as ok
             assert all(map(ok, ["grok", "jcode", "antigravity-native"]))
             assert "agy_model_options" in inspect.getsource(HostProcess._handle_model_options)
+            # omnigent-ai/omnigent#7633: the hermes pick reaches the session as flags; the
+            # per-session HERMES_HOME copies only _USER_CONFIG_KEYS, so a config edit would not.
+            from omnigent.harnesses.hermes_native.models import hermes_launch_args
+            assert hermes_launch_args([], model_override="openrouter/a/b") == ["--provider", "openrouter", "--model", "a/b"]
+            assert hermes_launch_args([], model_override="m") == ["--model", "m"]
+            assert hermes_launch_args(["-m", "x"], model_override="p/y") == ["-m", "x"]
+            assert "hermes_native_model_options" in inspect.getsource(HostProcess._handle_model_options)
             '
             touch $out
           '';

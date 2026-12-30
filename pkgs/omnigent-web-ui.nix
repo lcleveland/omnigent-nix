@@ -21,7 +21,10 @@ stdenvNoCC.mkDerivation (f: {
   };
   # One patch per upstream PR (fetchpatch, or ../patches/web/<name>.patch), -p1 at the repo root;
   # drop each when its PR merges. One that stops applying fails the build.
-  patches = [ ../patches/web/18051-antigravity-grok-models.patch ];
+  patches = [
+    ../patches/web/18051-antigravity-grok-models.patch
+    ../patches/web/7633-hermes-models.patch
+  ];
   pnpmWorkspaces = [ "web" ];
   pnpmDeps = fetchPnpmDeps {
     inherit (f)
