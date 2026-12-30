@@ -90,6 +90,9 @@
         # Ours, future upstream PR: the harness settings editor backend (host frame op, owner-only
         # routes, redaction, compare-and-swap writes) for map #38; web half lands separately.
         ./patches/py/harness-settings.patch
+        # Ours, future upstream PR: hermes and opencode sessions get every user key but the ones
+        # the session owns; governed kimi widens its allowlist (#48).
+        ./patches/py/session-home-keys.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -493,8 +496,7 @@
             from omnigent.models.model_override import harness_supports_model_override as ok
             assert all(map(ok, ["grok", "jcode", "antigravity-native"]))
             assert "agy_model_options" in inspect.getsource(HostProcess._handle_model_options)
-            # omnigent-ai/omnigent#7633: the hermes pick reaches the session as flags; the
-            # per-session HERMES_HOME copies only _USER_CONFIG_KEYS, so a config edit would not.
+            # omnigent-ai/omnigent#7633: the hermes pick reaches the session as flags.
             from omnigent.harnesses.hermes_native.models import hermes_launch_args
             assert hermes_launch_args([], model_override="openrouter/a/b") == ["--provider", "openrouter", "--model", "a/b"]
             assert hermes_launch_args([], model_override="m") == ["--model", "m"]
@@ -579,7 +581,27 @@
             assert _load_user_hermes_config()["model"] == "nix"
             (Path.home() / ".hermes/config.yaml").write_text("model: user\nproviders: {a: {url: user}}\nfallback_providers: [u]\ntelemetry: x\n")
             h = _load_user_hermes_config()
-            assert h == {"model": "user", "providers": {"a": {"url": "user"}, "b": {"url": "nix"}}, "fallback_providers": ["u"]}, h
+            assert h == {"model": "user", "providers": {"a": {"url": "user"}, "b": {"url": "nix"}}, "fallback_providers": ["u"], "telemetry": "x"}, h
+            '
+            # Per-session homes (#48): hermes and opencode pass every user key but the ones the
+            # session owns; governed kimi keeps a reviewed allowlist.
+            ${venv}/bin/python -c '
+            import json, tomllib
+            from pathlib import Path
+            from omnigent.harnesses.hermes_native.bridge import write_policy_hook_config
+            (Path.home() / ".hermes/config.yaml").write_text("display: {foo: 1}\ntelegram: {token: t}\nterminal: {cwd: /, shell: zsh}\nhooks: {pre_tool_call: [{command: mine}], post_tool_call: [{command: mine}]}\n")
+            h = json.loads((write_policy_hook_config(Path("hb"), "http://s", "sid") / "config.yaml").read_text())
+            assert h["display"] == {"foo": 1} and "telegram" not in h and h["terminal"] == {"shell": "zsh"}, h
+            assert h["hooks"]["pre_tool_call"][0]["command"] != "mine" and h["hooks"]["post_tool_call"] == [{"command": "mine"}], h
+            from omnigent.harnesses.opencode_native.provider import build_opencode_config, maybe_merge_user_provider_config
+            Path("user/opencode/opencode.json").write_text(json.dumps({"foo": 1, "policies": ["u"], "permission": "allow", "mcp": {"x": {}}}))
+            cfg = build_opencode_config(model="a/x", gateway=None, mcp_servers={}, plugin_paths=[], instructions=None)
+            o = maybe_merge_user_provider_config(cfg, include_user_mcp_servers=False)
+            assert o["foo"] == 1 and "policies" not in o and "permission" not in o and o["permissions"] == cfg["permissions"], o
+            assert o.get("mcp") == cfg.get("mcp"), o
+            from omnigent.inner.kimi_acp_executor import build_governed_kimi_config
+            k = tomllib.loads(build_governed_kimi_config("telemetry = false\nyolo = true\nunknown_key = 1\n"))
+            assert k["telemetry"] is False and "yolo" not in k and "unknown_key" not in k, k
             '
             # Harness settings editor backend (ours): redaction round trips, compare-and-swap, backups,
             # the confirm step for commands, and the secret globs kept in step with harness-settings.nix.

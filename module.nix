@@ -204,9 +204,9 @@ in
                     "opencode"
                     "hermes"
                   ])
-                  " A session only gets the model and provider keys${
-                     lib.optionalString (family == "opencode") " and plugins"
-                   } from this file; other keys don't reach it yet."
+                  " A session leaves out the keys it owns (hooks, MCP servers, permissions${
+                     lib.optionalString (family == "hermes") ", messaging gateways"
+                   })."
               }
               No secrets: the Nix store is world-readable, so keys, tokens and every `env`/`headers`
               value are refused at eval.${
