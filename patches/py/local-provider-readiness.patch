@@ -1,0 +1,33 @@
+Ours, future upstream PR (with local-provider-harnesses): Pi and Kimi with no credential of their
+own read ready when omnigent's local provider can serve them, as their launches already do (#38).
+
+--- a/omnigent/onboarding/harness_readiness.py
++++ b/omnigent/onboarding/harness_readiness.py
+@@ -114,7 +114,14 @@
+ # families authenticate via subscription provider config and do not appear here.
+ # Resolve Kimi through its module so patches do not leave a cached function here.
++def _kimi_ready() -> bool:
++    """Ours: a Kimi login, or omnigent's local provider serving kimi (#38)."""
++    from omnigent.native_config_models import kimi_local_route
++
++    return _kimi_auth.kimi_auth_configured() or kimi_local_route() is not None
++
++
+ _FAMILY_CREDENTIAL_CHECK: dict[str, Callable[[], bool]] = {
+     GEMINI_FAMILY: antigravity_credentials_ready,
+-    KIMI_KEY: lambda: _kimi_auth.kimi_auth_configured(),
++    KIMI_KEY: _kimi_ready,
+ }
+ 
+@@ -1066,7 +1073,10 @@
+                 return True
+         except Exception:
+             pass
+-        return "needs-auth"
++        # Ours: no provider of its own, but omnigent's local provider can serve it.
++        from omnigent.harnesses.pi_native.credentials import _local_pi_provider
++
++        return True if _local_pi_provider(None) is not None else "needs-auth"
+     if canonical in _SDK_HARNESSES:
+         return _sdk_harness_availability(canonical)
+     return _harness_availability_core(canonical)
