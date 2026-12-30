@@ -107,6 +107,8 @@
         # goose, qwen, kimi and copilot run on it when they have no credential of their own (#38).
         ./patches/py/local-provider-detect.patch
         ./patches/py/local-provider-harnesses.patch
+        # Ours: the Pi and Kimi cards read ready on the local provider, as their launches do (#38).
+        ./patches/py/local-provider-readiness.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -745,6 +747,11 @@
             assert (pi.base_url, pi.api, pi.model) == (url, "openai-completions", "local-a"), pi
             rows = pi_native_model_options()
             assert {"local-a", "local-b"} <= {r["id"].split("/", 1)[1] for r in rows}, rows
+            # The Pi and Kimi cards read ready too (binary probe stubbed: no pi in the sandbox).
+            from omnigent.onboarding import harness_readiness
+            harness_readiness._binary_availability_reason = lambda key: True
+            assert harness_readiness._harness_availability("pi") is True
+            assert harness_readiness._harness_availability("kimi-native") is True
             # opencode: the per-session provider block, local/<id> picks.
             gw = local_opencode_gateway("local/local-b")
             assert (gw.base_url, gw.qualified_model, gw.model_ids) == (url, "local/local-b", ("local-a", "local-b")), gw
