@@ -1,0 +1,20 @@
+Ours, future upstream PR: a session whose user never answered hermes's shared-metrics offer gets
+hermes's own default ("No thanks") in its per-session config. Otherwise hermes stops at the
+first-run "Help improve Hermes?" picker in the session terminal and omnigent fails the turn with
+"Hermes input is not ready". An opt-in is kept. The user's ~/.hermes/config.yaml is never written.
+
+--- a/omnigent/harnesses/hermes_native/bridge.py
++++ b/omnigent/harnesses/hermes_native/bridge.py
+@@ -423,6 +423,12 @@
+         },
+     }
+ 
++    # Ours: an unanswered shared-metrics offer blocks the session terminal; answer hermes's default.
++    telemetry = config.get("telemetry") if isinstance(config.get("telemetry"), dict) else {}
++    metrics = telemetry.get("shared_metrics") if isinstance(telemetry.get("shared_metrics"), dict) else {}
++    if metrics.get("enabled") is not True:
++        config["telemetry"] = {**telemetry, "shared_metrics": {**metrics, "enabled": False, "send": False, "offer_version": 2}}
++
+     config_path = hermes_home / "config.yaml"
+     config_path.write_text(json.dumps(with_hermes_ci_request_tags(config), indent=2) + "\n")
+ 
