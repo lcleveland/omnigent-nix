@@ -100,6 +100,10 @@
         # Ours, future upstream PR: hermes routes to the detected local provider (Ollama, vLLM, LM
         # Studio, llama.cpp) and lists its models; OMNIGENT_HERMES_LOCAL_PROVIDER=0 opts out (#38).
         ./patches/py/hermes-local-provider.patch
+        # Ours, future upstream PR: the local provider kind and ports come from env, and pi, opencode,
+        # goose, qwen, kimi and copilot run on it when they have no credential of their own (#38).
+        ./patches/py/local-provider-detect.patch
+        ./patches/py/local-provider-harnesses.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -421,6 +425,27 @@
                       users = [ "alice" ];
                     };
                   }).systemd.user.services.omnigent.environment.OMNIGENT_HERMES_LOCAL_PROVIDER == "0";
+                "local provider defaults set no env" =
+                  !(lib.any (n: lib.hasInfix "LOCAL_PROVIDER" n) (lib.attrNames env));
+                "local provider kind, ports and opt-outs reach the service" =
+                  let
+                    e =
+                      (eval {
+                        localProvider = {
+                          default = "vllm";
+                          ports.vllm = 8001;
+                        };
+                        harnesses.goose.localProvider = false;
+                        service = {
+                          enable = true;
+                          users = [ "alice" ];
+                        };
+                      }).systemd.user.services.omnigent.environment;
+                  in
+                  e.OMNIGENT_LOCAL_PROVIDER == "vllm"
+                  && e.OMNIGENT_LOCAL_PROVIDER_PORTS == "llamacpp=8080,lmstudio=1234,ollama=11434,vllm=8001"
+                  && e.OMNIGENT_GOOSE_LOCAL_PROVIDER == "0"
+                  && !(e ? OMNIGENT_PI_LOCAL_PROVIDER);
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
             in
@@ -680,6 +705,73 @@
             snapshots = []
             m._hermes_snapshot = lambda home: snapshots.append(home)
             assert m.hermes_native_model_options() == [] and snapshots
+            EOF
+            # Ours (#38): OMNIGENT_LOCAL_PROVIDER/_PORTS pick the probed kind and port, and the harnesses
+            # with no credential of their own run on it and list its models; own credentials and
+            # OMNIGENT_<F>_LOCAL_PROVIDER=0 keep them off it.
+            # pi lists through httpx, which fails on the sandbox's SSL_CERT_FILE=/no-cert-file.crt.
+            mkdir local-all
+            HOME=$PWD/local-all OMNIGENT_CONFIG_HOME=$PWD/local-all KIMI_CODE_HOME=$PWD/local-all/kimi OMNIGENT_OLLAMA_LISTENER_CHECK=off env -u SSL_CERT_FILE ${venv}/bin/python -W ignore - <<'EOF'
+            import inspect, json, os, threading, tomllib
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            from pathlib import Path
+            class Models(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200 if self.path == "/v1/models" else 404); self.end_headers()
+                    self.wfile.write(json.dumps({"data": [{"id": "local-a"}, {"id": "local-b"}]}).encode())
+                def log_message(self, *a): pass
+            srv = HTTPServer(("127.0.0.1", 0), Models)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            port, url = srv.server_port, f"http://127.0.0.1:{srv.server_port}/v1"
+            from omnigent.onboarding import ambient
+            assert ambient._local_servers() == [("ollama", 11434), ("vllm", 8000), ("lmstudio", 1234), ("llamacpp", 8080)]
+            os.environ.update(OMNIGENT_LOCAL_PROVIDER="vllm", OMNIGENT_LOCAL_PROVIDER_PORTS=f"vllm={port},ollama=1")
+            assert ambient._local_servers() == [("vllm", port)]
+            assert [(d.name, d.source) for d in ambient.detect_providers() if d.kind == "local"] == [("vllm", f"http://127.0.0.1:{port}")]
+            from omnigent.harnesses.pi_native.credentials import global_pi_agent_dir, pi_native_model_options, resolve_pi_native_provider
+            from omnigent.harnesses.opencode_native.provider import local_opencode_gateway
+            from omnigent.harnesses.opencode_native.app_server import list_opencode_cli_model_options
+            from omnigent.harnesses.kimi_native.credentials import build_kimi_session_home
+            from omnigent.onboarding.copilot_auth import copilot_local_provider
+            from omnigent import native_config_models as n
+            from omnigent.runtime import workflow
+            from omnigent.runner.native import orchestration
+            ids = lambda rows: [(r["id"], r["isDefault"]) for r in rows]
+            # pi: models.json provider at the server, picker lists its models.
+            pi = resolve_pi_native_provider()
+            assert (pi.base_url, pi.api, pi.model) == (url, "openai-completions", "local-a"), pi
+            rows = pi_native_model_options()
+            assert {"local-a", "local-b"} <= {r["id"].split("/", 1)[1] for r in rows}, rows
+            # opencode: the per-session provider block, local/<id> picks.
+            gw = local_opencode_gateway("local/local-b")
+            assert (gw.base_url, gw.qualified_model, gw.model_ids) == (url, "local/local-b", ("local-a", "local-b")), gw
+            assert ids(list_opencode_cli_model_options()) == [("local/local-a", True), ("local/local-b", False)]
+            assert "local_opencode_gateway" in inspect.getsource(orchestration)
+            # goose and qwen: openai env at the server.
+            assert n.goose_local_env(None) == {"GOOSE_PROVIDER": "openai", "OPENAI_HOST": f"http://127.0.0.1:{port}", "OPENAI_BASE_PATH": "v1/chat/completions", "OPENAI_API_KEY": "ollama", "GOOSE_MODEL": "local-a"}
+            assert n.qwen_local_env("local-b") == {"OPENAI_BASE_URL": url, "OPENAI_API_KEY": "ollama", "OPENAI_MODEL": "local-b"}
+            assert ids(n.goose_model_options()) == ids(n.qwen_model_options()) == [("local-a", True), ("local-b", False)]
+            assert "goose_local_env" in inspect.getsource(orchestration) and "qwen_local_env" in inspect.getsource(orchestration)
+            # kimi: the session config.toml gets the provider and aliases the picker lists.
+            build_kimi_session_home(Path("kimi-local").absolute(), bridge_dir=Path("bridge"))
+            k = tomllib.loads(Path("kimi-local/config.toml").read_text())
+            assert (k["providers"]["local"]["base_url"], k["default_model"], k["models"]["local/local-b"]["model"]) == (url, "local/local-a", "local-b"), k
+            assert ids(n.kimi_model_options()) == [("local/local-a", True), ("local/local-b", False)]
+            # copilot: the BYOK provider env, pinned to the server's default model.
+            env = {}
+            workflow._configure_copilot_compatible_provider(env, copilot_local_provider())
+            assert (env["HARNESS_COPILOT_PROVIDER_BASE_URL"], env["HARNESS_COPILOT_MODEL"]) == (url, "local-a"), env
+            assert "copilot_local_provider" in inspect.getsource(workflow._copilot_provider)
+            # A credential of the harness's own keeps it off the local provider.
+            global_pi_agent_dir().mkdir(parents=True); (global_pi_agent_dir() / "auth.json").write_text('{"anthropic": {}}')
+            assert resolve_pi_native_provider() is None
+            os.environ.update(GOOSE_PROVIDER="anthropic", GH_TOKEN="gho_x", OPENAI_API_KEY="sk-x")
+            assert n.goose_local_env(None) == {} and copilot_local_provider() is None
+            assert n.qwen_local_env(None) == {} and local_opencode_gateway() is None
+            for k in ("GOOSE_PROVIDER", "GH_TOKEN", "OPENAI_API_KEY"): del os.environ[k]
+            # Opting one family out leaves the others routed.
+            os.environ["OMNIGENT_QWEN_LOCAL_PROVIDER"] = "0"
+            assert n.qwen_local_env(None) == {} and n.goose_local_env(None)
             EOF
             # Harness defaults (ours): a defaults file sits under the user file in the real session
             # builders. User key wins, Nix-only key present, lists replaced.

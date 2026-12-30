@@ -1,0 +1,136 @@
+Ours, not upstream yet: OMNIGENT_LOCAL_PROVIDER picks the one local server kind detection probes
+(ollama, vllm, lmstudio, llamacpp; unset or auto probes all in order) and
+OMNIGENT_LOCAL_PROVIDER_PORTS ("vllm=8001") moves a kind off its default port. Shared helpers find
+the local provider a harness routes to (OMNIGENT_<HARNESS>_LOCAL_PROVIDER=0 opts out) and list its
+models (#38).
+
+--- a/omnigent/onboarding/ambient.py
++++ b/omnigent/onboarding/ambient.py
+@@ -78,6 +78,22 @@
+ # Ours: other local OpenAI-compatible servers on their default ports, probed after Ollama with
+ # the same owner check, then adopted only when GET /v1/models answers with a model list.
+ _LOCAL_SERVERS: tuple[tuple[str, int], ...] = (("vllm", 8000), ("lmstudio", 1234), ("llamacpp", 8080))
++# Ours: OMNIGENT_LOCAL_PROVIDER names the one kind to probe (unset or "auto": all, in order);
++# OMNIGENT_LOCAL_PROVIDER_PORTS ("vllm=8001,ollama=11435") moves a kind off its default port.
++LOCAL_PROVIDER_ENV = "OMNIGENT_LOCAL_PROVIDER"
++LOCAL_PROVIDER_PORTS_ENV = "OMNIGENT_LOCAL_PROVIDER_PORTS"
++
++
++def _local_servers() -> list[tuple[str, int]]:
++    """Ours: the ``(kind, port)`` pairs to probe, Ollama first, per the two env vars above."""
++    ports = dict((("ollama", _OLLAMA_PORT), *_LOCAL_SERVERS))
++    for item in os.environ.get(LOCAL_PROVIDER_PORTS_ENV, "").split(","):
++        name, _, port = (part.strip() for part in item.partition("="))
++        if name in ports and port.isdigit():
++            ports[name] = int(port)
++    kind = os.environ.get(LOCAL_PROVIDER_ENV, "").strip() or "auto"
++    return [(name, port) for name, port in ports.items() if kind in ("auto", name)]
++
+ 
+ _logger = logging.getLogger(__name__)
+ 
+@@ -1406,18 +1422,9 @@
+             )
+         )
+ 
+-    # 5. Local Ollama.
+-    if _ollama_reachable():
+-        detected.append(
+-            DetectedProvider(
+-                name="ollama",
+-                kind=LOCAL_KIND,
+-                family=OPENAI_FAMILY,
+-                source=_OLLAMA_URL,
+-            )
+-        )
+-    for name, port in _LOCAL_SERVERS:
+-        if _ollama_reachable(port) and _serves_openai_models(port):
++    # 5. Local Ollama, then (ours) the other local servers; Ollama is adopted on connect alone.
++    for name, port in _local_servers():
++        if _ollama_reachable(port) and (name == "ollama" or _serves_openai_models(port)):
+             detected.append(
+                 DetectedProvider(
+                     name=name,
+--- a/omnigent/onboarding/detected.py
++++ b/omnigent/onboarding/detected.py
+@@ -24,6 +24,7 @@
+ 
+ import logging
+ import os
++from dataclasses import dataclass
+ 
+ from omnigent.errors import OmnigentError
+ from omnigent.onboarding.ambient import DetectedProvider, detect_providers
+@@ -433,3 +434,72 @@
+     # undone on the very next configure open.
+     synthesized = _drop_dismissed(synthesized, dismissed_detection_names(config))
+     return {name: entry for name, entry in synthesized.items() if name not in explicit}
++
++
++
++def local_provider_entry(harness: str) -> ProviderEntry | None:
++    """Ours: the ``local`` provider *harness* routes to, with an openai ``base_url``, or None.
++
++    None when ``OMNIGENT_<HARNESS>_LOCAL_PROVIDER=0`` or no local provider is configured or
++    detected. Callers use it only when the harness has no credential of its own.
++    """
++    if os.environ.get(f"OMNIGENT_{harness.upper()}_LOCAL_PROVIDER") == "0":
++        return None
++    from omnigent.inference_config import load_runtime_inference_config
++    from omnigent.onboarding.provider_config import default_provider_for_harness, load_config
++
++    try:
++        config = effective_config_with_detected(load_runtime_inference_config(load_config()))
++        default = default_provider_for_harness(config, "codex")
++        for entry in [default, *load_providers(config).values()]:
++            family = entry.family(OPENAI_FAMILY) if entry and entry.kind == LOCAL_KIND else None
++            if family is not None and family.base_url:
++                return entry
++    except Exception:  # noqa: BLE001 - a broken provider config keeps the harness on its own
++        _logger.warning("local provider resolution failed for %s", harness, exc_info=True)
++    return None
++
++
++
++@dataclass(frozen=True)
++class LocalRoute:
++    """Ours: where a harness without its own credential runs: a local server and its models."""
++
++    base_url: str
++    api_key: str
++    models: list[str]
++    default: str
++
++    def rows(self, prefix: str = "") -> list[dict[str, object]]:
++        """Picker rows, ids as ``<prefix><model>``, the launch default marked."""
++        return [
++            {"id": prefix + m, "model": prefix + m, "displayName": m, "isDefault": m == self.default}
++            for m in self.models
++        ]
++
++
++def local_route(harness: str) -> LocalRoute | None:
++    """Ours: :func:`local_provider_entry` with its models listed; unreachable or empty is None."""
++    import asyncio
++    from concurrent.futures import ThreadPoolExecutor
++
++    from omnigent.harnesses.codex_native.app_server import (
++        NativeCodexLaunch,
++        local_codex_model_options,
++    )
++
++    entry = local_provider_entry(harness)
++    family = entry.family(OPENAI_FAMILY) if entry is not None else None
++    if family is None or not family.base_url:
++        return None
++    launch = NativeCodexLaunch(
++        config_overrides=[], model=family.default_model, profile=None, local_base_url=family.base_url
++    )
++    with ThreadPoolExecutor(1) as pool:  # a caller may already run an event loop
++        rows = pool.submit(asyncio.run, local_codex_model_options(launch)).result() or []
++    if not rows:
++        return None
++    default = family.default_model or next(str(r["id"]) for r in rows if r.get("isDefault"))
++    # Keyless servers ignore the key, but most clients refuse an empty one.
++    key = family.api_key or "no-key-required"
++    return LocalRoute(family.base_url, key, [str(r["id"]) for r in rows], default)

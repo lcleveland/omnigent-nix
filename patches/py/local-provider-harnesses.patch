@@ -1,0 +1,350 @@
+Ours, not upstream yet: pi, opencode, goose, qwen, kimi (interactive) and copilot run on omnigent's
+local provider when they have no login or key of their own, and their pickers list its models.
+Each routes through what omnigent already builds per session: pi's models.json, opencode's
+opencode.json, goose and qwen env, kimi's session config.toml, copilot's BYOK provider (#38).
+
+--- a/omnigent/harnesses/pi_native/credentials.py
++++ b/omnigent/harnesses/pi_native/credentials.py
+@@ -71,6 +71,7 @@
+     GATEWAY_KIND,
+     KEY_KIND,
+     LOCAL_KIND,
++    OPENAI_FAMILY,
+     PI_SURFACE,
+     FamilyConfig,
+     ProviderEntry,
+@@ -1730,6 +1731,25 @@
+     return None
+ 
+ 
++def _local_pi_provider(model: str | None) -> PiProviderConfig | None:
++    """Ours: Pi on omnigent's local provider when Pi has no login or keyed provider of its own.
++
++    shortcut: Pi's own env keys (ANTHROPIC_API_KEY...) don't count; check them if they reach Pi.
++    """
++    from omnigent.onboarding.detected import local_provider_entry, local_route
++
++    root = global_pi_agent_dir()
++    if _read_json_object(root / "auth.json") or _pi_own_login_models(root):
++        return None
++    entry, route = local_provider_entry("pi"), local_route("pi")
++    if entry is None or route is None:
++        return None
++    # Chat completions: every local server speaks it, not all speak the Responses API.
++    family = replace(entry.families[OPENAI_FAMILY], wire_api=CHAT_WIRE_API)
++    entry = replace(entry, families={OPENAI_FAMILY: family})
++    return _inline_family_pi_provider(entry, model=model or route.default)
++
++
+ def resolve_pi_native_provider(
+     *,
+     model: str | None = None,
+@@ -1863,6 +1883,9 @@
+                 broker_resolved = _connect_broker_pi_provider(model=model)
+                 if broker_resolved is not None:
+                     return broker_resolved
++            local = _local_pi_provider(model)
++            if local is not None:
++                return local
+             _LOGGER.info(
+                 "pi-native: no omnigent-configured provider for the pi/anthropic/openai "
+                 "surface; Pi will use its own login."
+--- a/omnigent/harnesses/opencode_native/provider.py
++++ b/omnigent/harnesses/opencode_native/provider.py
+@@ -126,6 +126,27 @@
+     )
+ 
+ 
++
++def local_opencode_gateway(model: str | None = None) -> OpenCodeGatewayResolution | None:
++    """Ours: omnigent's local provider as ``local/<model>``, when opencode has no provider of its
++    own (stored login, env key or config block) and *model* is unset or a ``local/`` pick."""
++    from omnigent.onboarding.detected import local_route
++    from omnigent.onboarding.opencode_auth import opencode_auth_summary
++
++    if (model and not model.startswith("local/")) or opencode_auth_summary().has_provider:
++        return None
++    route = local_route("opencode")
++    if route is None:
++        return None
++    return OpenCodeGatewayResolution(
++        base_url=route.base_url,
++        api_key=route.api_key,
++        model_id=model.removeprefix("local/") if model else route.default,
++        model_ids=tuple(route.models),
++        provider_id="local",
++        provider_name="Local",
++    )
++
+ def build_opencode_provider_block(
+     resolution: OpenCodeGatewayResolution,
+ ) -> dict[str, dict[str, object]]:
+--- a/omnigent/harnesses/opencode_native/app_server.py
++++ b/omnigent/harnesses/opencode_native/app_server.py
+@@ -171,6 +171,12 @@
+ 
+     shortcut: uncached, so each 15 s picker poll boots a private server; cache it if that is slow.
+     """
++    from omnigent.onboarding.detected import local_route
++    from omnigent.onboarding.opencode_auth import opencode_auth_summary
++
++    # Ours: no provider of opencode's own lists omnigent's local provider (local_opencode_gateway).
++    if not opencode_auth_summary().has_provider and (route := local_route("opencode")):
++        return route.rows("local/")
+     # --standalone: a private server, so the probe neither needs nor leaves the background one.
+     completed = subprocess.run(
+         [find_opencode_cli(), "models", "--standalone"],
+--- a/omnigent/native_config_models.py
++++ b/omnigent/native_config_models.py
+@@ -9,9 +9,13 @@
+ import time
+ from collections.abc import Callable, Sequence
+ from pathlib import Path
++from typing import TYPE_CHECKING
+ 
+ import yaml
+ 
++if TYPE_CHECKING:
++    from omnigent.onboarding.detected import LocalRoute
++
+ 
+ def _rows(ids: Sequence[object], default: object = None) -> list[dict[str, object]]:
+     unique = dict.fromkeys(i for i in ids if isinstance(i, str) and i)
+@@ -53,19 +57,80 @@
+     return _rows(list(json.loads(text).get("models") or {}))
+ 
+ 
++def goose_local_route() -> LocalRoute | None:
++    """Ours: omnigent's local provider when goose names no GOOSE_PROVIDER (env or config.yaml)."""
++    from omnigent.onboarding.detected import local_route
++    from omnigent.onboarding.goose_auth import _config_value
++
++    if os.environ.get("GOOSE_PROVIDER", "").strip() or _config_value("GOOSE_PROVIDER"):
++        return None
++    return local_route("goose")
++
++
++def qwen_local_route() -> LocalRoute | None:
++    """Ours: omnigent's local provider when qwen has no auth of its own (key env or /auth)."""
++    from omnigent.cli_config import _qwen_auth_configured
++    from omnigent.onboarding.detected import local_route
++
++    return None if _qwen_auth_configured() else local_route("qwen")
++
++
++def kimi_local_route() -> LocalRoute | None:
++    """Ours: omnigent's local provider when kimi has no login or API-key provider of its own."""
++    from omnigent.onboarding.detected import local_route
++    from omnigent.onboarding.kimi_auth import kimi_auth_configured
++
++    return None if kimi_auth_configured() else local_route("kimi")
++
++
++def goose_local_env(model: str | None) -> dict[str, str]:
++    """Ours: the env that runs goose on the local provider (its openai provider), or ``{}``."""
++    from urllib.parse import urlsplit
++
++    local = goose_local_route()
++    if local is None:
++        return {}
++    url = urlsplit(local.base_url)
++    return {
++        "GOOSE_PROVIDER": "openai",
++        "OPENAI_HOST": f"{url.scheme}://{url.netloc}",
++        "OPENAI_BASE_PATH": f"{url.path.strip('/')}/chat/completions".lstrip("/"),
++        "OPENAI_API_KEY": local.api_key,
++        "GOOSE_MODEL": model or local.default,
++    }
++
++
++def qwen_local_env(model: str | None) -> dict[str, str]:
++    """Ours: the env that runs qwen on the local provider (its openai auth), or ``{}``."""
++    local = qwen_local_route()
++    if local is None:
++        return {}
++    return {
++        "OPENAI_BASE_URL": local.base_url,
++        "OPENAI_API_KEY": local.api_key,
++        "OPENAI_MODEL": model or local.default,
++    }
++
++
+ def goose_model_options() -> list[dict[str, object]]:
+     from omnigent.onboarding.goose_auth import goose_config_path
+ 
++    if route := goose_local_route():
++        return route.rows()
+     return parse_goose_models(goose_config_path().read_text(encoding="utf-8"))
+ 
+ 
+ def qwen_model_options() -> list[dict[str, object]]:
++    if route := qwen_local_route():
++        return route.rows()
+     home = os.environ.get("QWEN_HOME")
+     path = (Path(home).expanduser() if home else Path.home() / ".qwen") / "settings.json"
+     return parse_qwen_models(path.read_text(encoding="utf-8"))
+ 
+ 
+ def kimi_model_options() -> list[dict[str, object]]:
++    if route := kimi_local_route():
++        return route.rows("local/")
+     from omnigent.harnesses.kimi_native.main import resolve_kimi_executable
+ 
+     # `provider list` only reads config.toml: no login, no network.
+--- a/omnigent/harnesses/kimi_native/credentials.py
++++ b/omnigent/harnesses/kimi_native/credentials.py
+@@ -227,6 +227,26 @@
+         with contextlib.suppress(tomlkit.exceptions.ParseError):
+             base_config = tomlkit.dumps(harness_defaults.under(defaults, tomlkit.parse(base_config)))
+ 
++    # Ours: no kimi login or key of its own runs it on omnigent's local provider.
++    from omnigent.native_config_models import kimi_local_route
++
++    if local := kimi_local_route():
++        import tomlkit
++
++        with contextlib.suppress(tomlkit.exceptions.ParseError):
++            doc = tomlkit.parse(base_config)
++            doc.setdefault("providers", {})["local"] = {
++                "type": "openai",
++                "base_url": local.base_url,
++                "api_key": local.api_key,
++            }
++            models = doc.setdefault("models", {})
++            for m in local.models:
++                # shortcut: one context size for every local model; read it from the server if it bites.
++                models[f"local/{m}"] = {"provider": "local", "model": m, "max_context_size": 131072}
++            doc["default_model"] = f"local/{local.default}"
++            base_config = tomlkit.dumps(doc)
++
+     hooks = render_kimi_hooks_toml(bridge_dir=bridge_dir, python_executable=python_executable)
+     # Ensure a clean separation if the user's config has no trailing newline.
+     if base_config and not base_config.endswith("\n"):
+--- a/omnigent/runner/native/orchestration.py
++++ b/omnigent/runner/native/orchestration.py
+@@ -2090,6 +2090,7 @@
+         build_opencode_config,
+         build_opencode_mcp_block,
+         build_opencode_omnigent_mcp_server,
++        local_opencode_gateway,
+         managed_connect_opencode_config,
+         maybe_merge_user_provider_config,
+         resolve_bound_opencode_gateway,
+@@ -2117,6 +2118,9 @@
+         gateway = resolve_databricks_gateway(
+             _opencode_native_profile_from_spec(agent_spec), model_id=model_override
+         )
++    if gateway is None:
++        # Ours: no provider of opencode's own runs it on omnigent's local provider.
++        gateway = await asyncio.to_thread(local_opencode_gateway, model_override)
+     if gateway is not None:
+         model_override = gateway.qualified_model
+     else:
+@@ -3941,6 +3945,10 @@
+     # The launch pick; goose keeps GOOSE_PROVIDER from the user's config.
+     if launch_config.model_override:
+         goose_env["GOOSE_MODEL"] = launch_config.model_override
++    # Ours: no GOOSE_PROVIDER of its own runs goose on omnigent's local provider.
++    from omnigent.native_config_models import goose_local_env
++
++    goose_env.update(await asyncio.to_thread(goose_local_env, launch_config.model_override))
+     # Launch-unique Goose session name. `goose session --name X` (without
+     # --resume) creates a NEW sessions row each launch (verified, Goose 1.38),
+     # so a per-launch-unique name lets the forwarder bind to EXACTLY this
+@@ -5059,12 +5067,18 @@
+                 exc_info=True,
+             )
+ 
++    # Ours: no auth of qwen's own runs it on omnigent's local provider (OPENAI_* env).
++    from omnigent.native_config_models import qwen_local_env
++
++    qwen_env.update(await asyncio.to_thread(qwen_local_env, launch_config.model_override))
++    qwen_model = qwen_env.get("OPENAI_MODEL", launch_config.model_override)
++
+     # The dual-output + input-file flags wire qwen to the bridge; any user
+     # ``terminal_launch_args`` (e.g. ``-m <model>``) precede them. Approval stays
+     # the default in-terminal prompt (the embedded pane shows it) — Omnigent-side
+     # gating via ``confirmation_response`` is a follow-up (see design doc).
+     qwen_args = [
+-        *with_model_flag(launch_config.terminal_launch_args or [], launch_config.model_override),
++        *with_model_flag(launch_config.terminal_launch_args or [], qwen_model),
+         *resume_args,
+         *mcp_args,
+         "--input-file",
+--- a/omnigent/onboarding/copilot_auth.py
++++ b/omnigent/onboarding/copilot_auth.py
+@@ -409,6 +409,28 @@
+     return entry
+ 
+ 
++
++def copilot_local_provider() -> ProviderEntry | None:
++    """Ours: omnigent's local provider, pinned to its default model, when Copilot has no GitHub
++    credential (stored token, token env var, or ``gh`` login) and the server lists models."""
++    import os
++    from dataclasses import replace
++
++    from omnigent.onboarding.detected import local_provider_entry, local_route
++
++    if (
++        resolve_copilot_github_token()
++        or any(os.environ.get(var) for var in COPILOT_TOKEN_ENV_VARS)
++        or gh_cli_github_token(copilot_github_host())
++    ):
++        return None
++    entry, route = local_provider_entry("copilot"), local_route("copilot")
++    if entry is None or route is None:
++        return None
++    family = entry.families[OPENAI_FAMILY]
++    family = replace(family, models={**family.models, "default": route.default})
++    return replace(entry, families={OPENAI_FAMILY: family})
++
+ def copilot_backend_settings(
+     backend: str | None, databricks_provider: str | None = None
+ ) -> dict[str, object]:
+--- a/omnigent/runtime/workflow.py
++++ b/omnigent/runtime/workflow.py
+@@ -2904,7 +2904,10 @@
+         from omnigent.onboarding.harness_readiness import _databricks_credentialed_profile_name
+ 
+         return _synthesize_databricks_provider(_databricks_credentialed_profile_name())
+-    return None
++    # Ours: no GitHub credential at all routes to omnigent's local provider.
++    from omnigent.onboarding.copilot_auth import copilot_local_provider
++
++    return copilot_local_provider()
+ 
+ 
+ def _copilot_relies_on_ambient_databricks() -> bool:
+--- a/omnigent/inner/copilot_models.py
++++ b/omnigent/inner/copilot_models.py
+@@ -125,6 +125,13 @@
+     # Without the optional SDK the harness itself is unavailable; fail quietly.
+     if "copilot" not in sys.modules and importlib.util.find_spec("copilot") is None:
+         return None, None
++    from omnigent.onboarding.copilot_auth import copilot_local_provider
++    from omnigent.onboarding.detected import local_route
++
++    # Ours: Copilot without a GitHub credential runs on the local provider; list its models.
++    if await asyncio.to_thread(copilot_local_provider) is not None:
++        route = await asyncio.to_thread(local_route, "copilot")
++        return (route.rows() if route else None), None
+     kind = "unknown"
+     fingerprint: str | None = None
+     try:
+--- a/omnigent/onboarding/harness_readiness.py
++++ b/omnigent/onboarding/harness_readiness.py
+@@ -329,7 +329,12 @@
+             return True
+         # A ``gh auth login`` session is a usable Copilot credential, so a
+         # logged-in user is ready without pasting a token into setup.
+-        return gh_cli_github_token(copilot_github_host()) is not None
++        if gh_cli_github_token(copilot_github_host()) is not None:
++            return True
++        # Ours: no GitHub credential, but omnigent's local provider can serve it.
++        from omnigent.onboarding.copilot_auth import copilot_local_provider
++
++        return copilot_local_provider() is not None
+     if (
+         canonical not in _HARNESS_FAMILY
+         and canonical not in _PI_HARNESSES
