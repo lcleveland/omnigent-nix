@@ -1,0 +1,123 @@
+Ours, future upstream PR: harness defaults layer. An admin directory
+($OMNIGENT_HARNESS_DEFAULTS_DIR, default /etc/omnigent) deep-merged under the user file in
+the devin, opencode, kimi and hermes session builders; user wins, lists replace.
+
+--- a/omnigent/harness_defaults.py
++++ b/omnigent/harness_defaults.py
+@@ -0,0 +1,43 @@
++"""Admin harness defaults, deep-merged under the user's own config in session builders.
++
++An admin (a NixOS module, a fleet image, a Docker build) drops ``<family>.<ext>`` into
++``$OMNIGENT_HARNESS_DEFAULTS_DIR`` (default ``/etc/omnigent``). Each session builder
++merges it *under* the user's file, so the user's own values and edits always win.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import tomllib
++from collections.abc import Mapping
++from pathlib import Path
++
++#: Families whose session builder reads a defaults file, and that file's format.
++_FILES = {"devin": "json", "opencode": "json", "kimi": "toml", "hermes": "yaml"}
++
++
++def load(family: str) -> dict[str, object]:
++    """Return the admin defaults for *family*, or ``{}`` when there is no file."""
++    ext = _FILES[family]
++    path = Path(os.environ.get("OMNIGENT_HARNESS_DEFAULTS_DIR") or "/etc/omnigent") / f"{family}.{ext}"
++    try:
++        raw = path.read_text(encoding="utf-8")
++    except FileNotFoundError:
++        return {}
++    if ext == "json":
++        return json.loads(raw)
++    if ext == "toml":
++        return tomllib.loads(raw)
++    import yaml
++
++    return yaml.safe_load(raw) or {}
++
++
++def under(defaults: Mapping[str, object], user: Mapping[str, object]) -> dict[str, object]:
++    """Deep-merge *user* over *defaults*: maps merge, any other value (lists too) is replaced."""
++    merged = dict(defaults)
++    for key, value in user.items():
++        existing = merged.get(key)
++        merged[key] = under(existing, value) if isinstance(existing, Mapping) and isinstance(value, Mapping) else value
++    return merged
+--- a/omnigent/harnesses/devin_native/bridge.py
++++ b/omnigent/harnesses/devin_native/bridge.py
+@@ -397,7 +397,11 @@
+     :param source_env: Environment used to locate the user config (tests).
+     :returns: Path to the written session config.
+     """
+-    config = _read_user_config(user_config_path(source_env))
++    from omnigent import harness_defaults
++
++    config = harness_defaults.under(
++        harness_defaults.load("devin"), _read_user_config(user_config_path(source_env))
++    )
+     config["hooks"] = build_hook_config(hook_command)
+     if model:
+         agent = config.get("agent")
+--- a/omnigent/harnesses/hermes_native/bridge.py
++++ b/omnigent/harnesses/hermes_native/bridge.py
+@@ -288,13 +288,16 @@
+ 
+ def _load_user_hermes_config() -> _ConfigObject:
+     """Load config-version and inference keys from the user's ``~/.hermes/config.yaml``."""
++    from omnigent import harness_defaults
++
+     user_config = Path.home() / ".hermes" / "config.yaml"
+-    if not user_config.is_file():
+-        return {}
++    # shortcut: admin defaults pass the same _USER_CONFIG_KEYS filter, so only model/provider keys reach the session; drop with the per-session-homes denylist flip
++    full = harness_defaults.load("hermes")
+     try:
+         import yaml
+ 
+-        full = yaml.safe_load(user_config.read_text()) or {}
++        if user_config.is_file():
++            full = harness_defaults.under(full, yaml.safe_load(user_config.read_text()) or {})
+         return {k: v for k, v in full.items() if k in _USER_CONFIG_KEYS}
+     except Exception:
+         _logger.debug("Failed to load user Hermes config at %s", user_config, exc_info=True)
+--- a/omnigent/harnesses/kimi_native/credentials.py
++++ b/omnigent/harnesses/kimi_native/credentials.py
+@@ -218,6 +218,15 @@
+     with contextlib.suppress(OSError):
+         (session_home / "sessions").mkdir(exist_ok=True)
+ 
++    from omnigent import harness_defaults
++
++    if defaults := harness_defaults.load("kimi"):
++        import tomlkit
++
++        # A config.toml kimi itself would reject stays as is, without the defaults.
++        with contextlib.suppress(tomlkit.exceptions.ParseError):
++            base_config = tomlkit.dumps(harness_defaults.under(defaults, tomlkit.parse(base_config)))
++
+     hooks = render_kimi_hooks_toml(bridge_dir=bridge_dir, python_executable=python_executable)
+     # Ensure a clean separation if the user's config has no trailing newline.
+     if base_config and not base_config.endswith("\n"):
+--- a/omnigent/harnesses/opencode_native/provider.py
++++ b/omnigent/harnesses/opencode_native/provider.py
+@@ -828,10 +828,13 @@
+ 
+ def _read_user_opencode_config() -> dict[str, object] | None:
+     """Deep-merge the user's global OpenCode config files; ``None`` when none loads."""
++    from omnigent import harness_defaults
+     from omnigent.harnesses.opencode_native.bridge import user_opencode_config_paths
+ 
+-    merged: dict[str, object] = {}
+-    loaded_any = False
++    # Admin defaults sit under every user file.
++    # shortcut: the session keeps only providers, model and plugins from this, so other Nix keys don't reach it; drop with an upstream allowlist->denylist flip
++    merged = harness_defaults.load("opencode")
++    loaded_any = bool(merged)
+     for user_path in user_opencode_config_paths():
+         parsed = _load_user_config_file(user_path)
+         if parsed is not None:

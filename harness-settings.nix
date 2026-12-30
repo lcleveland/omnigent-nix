@@ -36,6 +36,41 @@
       "channels.*.clientSecret"
       "channels.*.secret"
     ];
+    devin = [
+      "mcpServers.*.oauthClientSecret"
+      # Only secret when it embeds user:pass@, but a Nix value can't be told apart.
+      "proxy.url"
+    ];
+    opencode = [
+      "provider.*.options.apiKey"
+      "providers.*.settings.tls.key"
+      "identities.*.client_secret"
+      "mcp.*.environment.*"
+      "mcp.*.oauth.clientSecret"
+      "mcp.servers.*.environment.*"
+      "mcp.servers.*.oauth.client_secret"
+      "formatter.*.environment.*"
+    ];
+    kimi = [
+      "providers.*.api_key"
+      "providers.*.custom_headers.*"
+      "provider_registries.*.api_key"
+      "services.*.api_key"
+      "services.*.custom_headers.*"
+    ];
+    hermes = [
+      "model.api_key"
+      "providers.*.api_key"
+      "custom_providers[].api_key"
+      "fallback_providers[].api_key"
+      "auxiliary.*.api_key"
+      "delegation.api_key"
+      "dashboard.basic_auth.password"
+      "dashboard.basic_auth.password_hash"
+      "dashboard.basic_auth.secret"
+      "mcp_servers.*.oauth.client_secret"
+      "terminal.docker_env.*"
+    ];
   };
   # qwen's concat/union merge paths (getSettingsSchema at the shipped version; the
   # qwen-merge-paths check keeps this in step). A system-defaults list there can't be removed.
