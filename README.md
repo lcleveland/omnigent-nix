@@ -44,10 +44,14 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
   Exporting `OMNIGENT_FEATURES` by hand overrides this and restarts the daemon.
 - `programs.omnigent.harnesses.<family>.{enable,package}`: see [Harnesses](#harnesses).
 - `programs.omnigent.harnesses.<family>.settings`: Nix defaults for a harness's own settings, in its
-  format. Only codex (`/etc/codex/config.toml`) and qwen (`/etc/qwen-code/system-defaults.json`)
-  take them. These are system-wide: they apply outside omnigent too, and sit under each user's own
-  file, so edits in the web UI or the harness win. Project files, `-c` flags and omnigent's session
-  `model` can also beat them. Every other family fails eval ("Nix defaults unavailable"); set those
+  format. codex (`/etc/codex/config.toml`) and qwen (`/etc/qwen-code/system-defaults.json`) take
+  them system-wide: they apply outside omnigent too. devin, opencode, kimi and hermes take them in
+  `/etc/omnigent/<family>.{json,toml,yaml}`, which apply only inside omnigent sessions (omnigent
+  merges them when it builds the session config; opencode and hermes sessions only carry the model
+  and provider keys, plus opencode plugins; kimi's reach only interactive kimi sessions, not
+  headless `kimi -p` or governed ACP runs). All sit under each user's own file, so edits in the
+  web UI or the harness win. Project files, `-c` flags and omnigent's session `model` can also
+  beat them. Every other family fails eval ("Nix defaults unavailable"); set those
   in the web UI. No secrets: the Nix store is world-readable, so API keys, tokens and every value
   under an `env` or `headers` map are refused at eval (name a variable with `env_key` and the like
   instead). qwen lists at its concat/union merge paths (`permissions.allow`, `hooks.*`, …) are

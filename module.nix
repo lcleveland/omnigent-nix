@@ -57,10 +57,14 @@ let
     hermes = pkgs.formats.yaml { };
   };
   # family -> /etc layer that sits under the user file (#51); every other family is unavailable.
-  # Slice 3 adds devin, opencode, kimi and hermes here (omnigent/<f>.<ext>).
+  # omnigent/<f>.<ext> is read by omnigent's session builders (patches/py/harness-defaults.patch).
   settingsEtc = {
     codex = "codex/config.toml";
     qwen = "qwen-code/system-defaults.json";
+    devin = "omnigent/devin.json";
+    opencode = "omnigent/opencode.json";
+    kimi = "omnigent/kimi.toml";
+    hermes = "omnigent/hermes.yaml";
   };
   keys = import ./harness-settings.nix;
   toGlob = g: lib.splitString "." (lib.replaceStrings [ "[]" ] [ ".[]" ] g);
@@ -188,9 +192,22 @@ in
         description =
           if settingsEtc ? ${family} then
             ''
-              System-wide ${family} defaults, written to `/etc/${settingsEtc.${family}}`. They apply
-              outside omnigent too, and sit under the user's own file, so web UI and in-harness edits
-              win. Project files, `-c` flags and omnigent's session `model` can also beat them.
+              ${family} defaults, written to `/etc/${settingsEtc.${family}}`. ${
+                if lib.hasPrefix "omnigent/" settingsEtc.${family} then
+                  "They apply only inside omnigent sessions, merged"
+                else
+                  "They apply outside omnigent too, and sit"
+              } under the user's own file, so web UI and in-harness edits
+              win. Project files, `-c` flags and omnigent's session `model` can also beat them.${
+                lib.optionalString
+                  (lib.elem family [
+                    "opencode"
+                    "hermes"
+                  ])
+                  " A session only gets the model and provider keys${
+                     lib.optionalString (family == "opencode") " and plugins"
+                   } from this file; other keys don't reach it yet."
+              }
               No secrets: the Nix store is world-readable, so keys, tokens and every `env`/`headers`
               value are refused at eval.${
                 lib.optionalString (

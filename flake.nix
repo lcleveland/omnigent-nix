@@ -79,6 +79,9 @@
         ./patches/py/7502-opencode-models.patch
         # Ours, not upstream yet: kiro launch model picker. Web half in patches/web/.
         ./patches/py/kiro-launch-models.patch
+        # Ours, future upstream PR: /etc/omnigent/<family>.<ext> deep-merged under the user file
+        # in the devin, opencode, kimi and hermes session builders (#51).
+        ./patches/py/harness-defaults.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -300,6 +303,7 @@
                   model_providers.x.env_key = "X_KEY"; # names a variable: fine
                 };
                 harnesses.qwen.settings.context.fileName = [ "A.md" ]; # a replace list: fine
+                harnesses.devin.settings.theme = "dark";
               };
               cases = {
                 "enabled harness binaries are installed" = lib.all (n: lib.elem n names) [
@@ -380,6 +384,12 @@
                 };
                 "a qwen list at a union path is refused" = failsWith "permissions.allow" {
                   harnesses.qwen.settings.permissions.allow = [ "Bash" ];
+                };
+                "devin defaults render to /etc/omnigent" =
+                  "${defaults.environment.etc."omnigent/devin.json".source}"
+                  == "${(pkgs.formats.json { }).generate "devin-settings" { theme = "dark"; }}";
+                "a hermes provider key is refused" = failsWith "providers.x.api_key" {
+                  harnesses.hermes.settings.providers.x.api_key = "sk";
                 };
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
@@ -494,6 +504,38 @@
             from omnigent.harnesses.opencode_native.provider import build_opencode_config
             cfg = build_opencode_config(model="a/x", gateway=None, mcp_servers={}, plugin_paths=[], instructions=None)
             assert cfg["model"] == "a/x"
+            '
+            # Harness defaults (ours): a defaults file sits under the user file in the real session
+            # builders. User key wins, Nix-only key present, lists replaced.
+            mkdir -p defaults user/devin user/opencode user/kimi $HOME/.hermes
+            export OMNIGENT_HARNESS_DEFAULTS_DIR=$PWD/defaults XDG_CONFIG_HOME=$PWD/user KIMI_CODE_HOME=$PWD/user/kimi
+            echo '{"theme": "nix", "nixOnly": 1, "list": ["n"]}' > defaults/devin.json
+            echo '{"theme": "user", "list": ["u"]}' > user/devin/config.json
+            echo '{"model": "nix/m", "plugins": ["n"], "providers": {"p": {"name": "nix"}}}' > defaults/opencode.json
+            echo '{"plugins": ["u"], "providers": {"p": {"name": "user"}}}' > user/opencode/opencode.json
+            printf 'default_model = "nix"\nthinking = true\nlist = ["n"]\n' > defaults/kimi.toml
+            printf 'default_model = "user"\nlist = ["u"]\n' > user/kimi/config.toml
+            printf 'model: nix\nproviders: {a: {url: nix}, b: {url: nix}}\nfallback_providers: [n]\n' > defaults/hermes.yaml
+            ${venv}/bin/python -c '
+            import json, tomllib
+            from pathlib import Path
+            from omnigent.harnesses.devin_native.bridge import write_devin_session_config
+            from omnigent.harnesses.opencode_native.provider import _read_user_opencode_config
+            from omnigent.harnesses.kimi_native.credentials import build_kimi_session_home
+            from omnigent.harnesses.hermes_native.bridge import _load_user_hermes_config
+            d = json.loads(write_devin_session_config(Path("bridge"), hook_command="h").read_text())
+            assert (d["theme"], d["nixOnly"], d["list"]) == ("user", 1, ["u"]), d
+            o = _read_user_opencode_config()
+            assert (o["providers"]["p"]["name"], o["model"], o["plugins"]) == ("user", "nix/m", ["u"]), o
+            build_kimi_session_home(Path("kimi-session"), bridge_dir=Path("bridge"))
+            k = tomllib.loads(Path("kimi-session/config.toml").read_text())
+            assert (k["default_model"], k["thinking"], k["list"]) == ("user", True, ["u"]), k
+            assert any(h["event"] == "PreToolUse" for h in k["hooks"])
+            # Without a user file the defaults still reach the session.
+            assert _load_user_hermes_config()["model"] == "nix"
+            (Path.home() / ".hermes/config.yaml").write_text("model: user\nproviders: {a: {url: user}}\nfallback_providers: [u]\ntelemetry: x\n")
+            h = _load_user_hermes_config()
+            assert h == {"model": "user", "providers": {"a": {"url": "user"}, "b": {"url": "nix"}}, "fallback_providers": ["u"]}, h
             '
             touch $out
           '';
