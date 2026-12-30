@@ -57,9 +57,9 @@
               # The SDK's bundled claude (~313 MiB) won't run on NixOS (stub-ld) and is only a
               # fallback when no `claude` is on PATH; users bring claude-code from nixpkgs.
               (final: prev: {
-                # Append the no-install overrides (patches/) to omnigent's own modules, so the daemon
-                # and server get them too; grep first so an upstream rename fails the build. web-ui.py
-                # rewrites the prebuilt web UI's `omni setup` hints the same fail-loud way.
+                # Append the Nix overrides (patches/: no installs, sandbox store paths) to omnigent's
+                # own modules, so the daemon and server get them too; grep first so an upstream rename
+                # fails the build. web-ui.py rewrites the web UI's `omni setup` hints the same way.
                 omnigent = prev.omnigent.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
                     d=$out/${final.python.sitePackages}/omnigent/onboarding
@@ -69,6 +69,13 @@
                       done
                       cat ${./patches}/$f.py >> $d/$f.py
                     done
+                    b=$out/${final.python.sitePackages}/omnigent/inner/bwrap_sandbox.py
+                    grep -q '^_DEFAULT_RO_DIRS = ' $b || { echo "omnigent bwrap _DEFAULT_RO_DIRS is gone"; exit 1; }
+                    cat ${./patches/bwrap_sandbox.py} >> $b
+                    # The first-run picker's qwen step would offer an install: show the Nix message and go back.
+                    substituteInPlace $out/${final.python.sitePackages}/omnigent/cli_config.py --replace-fail \
+                      '        cmd = " ".join(harness_install_command(QWEN_KEY))' \
+                      '        console.print(f"  {harness_install_command(QWEN_KEY)[0]}"); return'
                     ${final.python.interpreter} ${./patches/web-ui.py} $out/${final.python.sitePackages}/omnigent/server/static/web-ui/assets
                   '';
                 });
@@ -336,6 +343,16 @@
             assert not h.try_install_harness_cli("anthropic").installed
             assert "programs.omnigent.harnesses" in h.try_install_harness_cli("anthropic").reason
             assert e.extra_install_command("copilot")[0] == "sh"
+            assert "npm" not in " ".join(h.harness_install_command("qwen"))
+            assert "programs.omnigent.harnesses" in h.harness_setup_hint("codex")
+            from omnigent.inner import bwrap_sandbox as b
+            assert "/nix/store" in b._DEFAULT_RO_DIRS
+            # A missing qwen returns to the picker without offering an install.
+            import omnigent.onboarding.interactive as ui, omnigent.cli_config as cc
+            h.harness_cli_installed = lambda *a, **k: False
+            def no_prompt(*a, **k): raise AssertionError("qwen still offers an install")
+            ui.select = no_prompt
+            cc._manage_qwen_harness()
             ' 
             touch $out
           '';

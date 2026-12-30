@@ -15,3 +15,12 @@ def try_install_harness_cli(key: str) -> HarnessInstallResult:
 
 def harness_install_display(key: str) -> str:
     return _NIX_MANAGED
+
+
+# Shown in pickers and setup hints (it would say `npm install -g …` or `omni setup`); never run.
+def harness_install_command(key: str) -> list[str]:
+    return [_NIX_MANAGED]
+
+
+def harness_setup_hint(harness: str | None) -> str:
+    return _NIX_MANAGED
