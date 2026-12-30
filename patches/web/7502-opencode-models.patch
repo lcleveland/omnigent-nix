@@ -1,0 +1,21 @@
+omnigent-ai/omnigent#7502 (web half): list OpenCode models in the new-chat picker.
+Reworked onto #18051's hostModels path (one capability) instead of the PR's modelPicker and NewChatDialog edits, which do not rebase onto v0.27.0.
+
+--- a/web/src/lib/nativeCodingAgents.ts
++++ b/web/src/lib/nativeCodingAgents.ts
+@@ -143,11 +143,14 @@ export const NATIVE_CODING_AGENTS = [
+     displayName: "OpenCode",
+     iconKind: "opencode",
+     sortRank: 25,
+-    // No capabilities → no permission picker. OpenCode's native modes are the
++    // No permission picker. OpenCode's native modes are the
+     // `build` and `plan` primary agents, switched via Tab inside the TUI, and
+     // `opencode --server <url>` (how the runner launches it) has no `--agent`
+     // flag. The runner's config always asks on every tool (`permissions` rule
+     // `{action:"*", effect:"ask"}`), so a launch-time picker would mirror nothing.
++    // `hostModels` lists the host's `opencode models` and pins the pick in the
++    // session's opencode.json.
++    capabilities: ["hostModels"],
+   },
+   {
+     // Devin's native TUI (Cognition). Replaced the built-in ACP row, removed in

@@ -67,14 +67,23 @@
           ];
           hash = "sha256-/HspPuAj1FtpFlGOTFw8CPpT979XzK0biaDOp+6plk4=";
         })
-        # Ours, not upstream yet: jcode forwards the model the way #18051 does grok.
-        # shortcut: the host has no jcode model list, so New Chat gets "unsupported"; add a jcode
-        # branch to _handle_model_options if upstream takes this.
+        # Ours, not upstream yet: jcode forwards the model the way #18051 does grok, and the host
+        # lists jcode's models for New Chat.
         ./patches/py/jcode-acp-model.patch
         # omnigent-ai/omnigent#7633: hermes launch model picker, vendored because its connect.py
         # hunk only applies with fuzz, plus ours: the pick's provider goes out as --provider.
         # Web half in patches/web/.
         ./patches/py/7633-hermes-models.patch
+        # omnigent-ai/omnigent#7502: opencode launch model picker, reworked because the PR calls a
+        # lister v0.27.0 lacks. Web half in patches/web/.
+        ./patches/py/7502-opencode-models.patch
+        # Ours, not upstream yet: kiro launch model picker. Web half in patches/web/.
+        ./patches/py/kiro-launch-models.patch
+        # Ours, not upstream yet: goose, qwen and kimi model pickers (goose and qwen also switch
+        # live). Web half in patches/web/.
+        ./patches/py/config-launch-models.patch
+        # Ours, not upstream yet: in-session model picker for Copilot. Web half in patches/web/.
+        ./patches/py/copilot-session-models.patch
         # Ours, future upstream PR: /etc/omnigent/<family>.<ext> deep-merged under the user file
         # in the devin, opencode, kimi and hermes session builders (#51).
         ./patches/py/harness-defaults.patch
@@ -491,6 +500,54 @@
             assert hermes_launch_args([], model_override="m") == ["--model", "m"]
             assert hermes_launch_args(["-m", "x"], model_override="p/y") == ["-m", "x"]
             assert "hermes_native_model_options" in inspect.getsource(HostProcess._handle_model_options)
+            # omnigent-ai/omnigent#7502 + ours: opencode, kiro and jcode list launch models on the host.
+            handler = inspect.getsource(HostProcess._handle_model_options)
+            assert all(f"harness == \"{h}\"" in handler for h in ["opencode-native", "kiro-native", "jcode"])
+            from omnigent.acp_cli_models import parse_jcode_model_list
+            rows = parse_jcode_model_list("{\"selected_model\": \"b\", \"models\": [\"a\", \"b\", \"a\"]}")
+            assert [(r["id"], r["isDefault"]) for r in rows] == [("a", False), ("b", True)]
+            from omnigent.harnesses.opencode_native.app_server import parse_opencode_model_list
+            assert [r["id"] for r in parse_opencode_model_list("a/x\n\nb/y\na/x\n")] == ["a/x", "b/y"]
+            # The opencode launch pick lands in the per-session opencode.json.
+            from omnigent.harnesses.opencode_native.provider import build_opencode_config
+            cfg = build_opencode_config(model="a/x", gateway=None, mcp_servers={}, plugin_paths=[], instructions=None)
+            assert cfg["model"] == "a/x"
+            # Ours: goose, qwen and kimi list launch models from their own config, offline.
+            assert all(f"\"{h}\"" in handler for h in ["goose-native", "qwen-native", "kimi-native"])
+            from omnigent import native_config_models as m
+            rows = m.parse_goose_models("GOOSE_PROVIDER: p\nGOOSE_MODEL: a\nGOOSE_LEAD_MODEL: b\nGOOSE_PLANNER_PROVIDER: q\nGOOSE_PLANNER_MODEL: c\n")
+            assert [(r["id"], r["isDefault"]) for r in rows] == [("a", True), ("b", False)]
+            rows = m.parse_qwen_models("{\"model\": {\"name\": \"y\"}, \"modelProviders\": {\"openai\": [{\"id\": \"x\"}, {\"id\": \"y\"}], \"gemini\": [{\"id\": \"x\"}]}}")
+            assert [(r["id"], r["isDefault"]) for r in rows] == [("x", False), ("y", True)]
+            assert [r["id"] for r in m.parse_kimi_models("{\"providers\": {}, \"models\": {\"k2\": {}, \"k3\": {}}}")] == ["k2", "k3"]
+            # The launch pick reaches the CLI: -m for qwen and kimi unless the user passed one, GOOSE_MODEL for goose.
+            assert m.with_model_flag(["--yolo"], "k2") == ["-m", "k2", "--yolo"]
+            assert m.with_model_flag(["--model=u"], "k2") == ["--model=u"] and m.with_model_flag([], None) == []
+            import omnigent.runner.native.orchestration as o
+            assert "GOOSE_MODEL" in inspect.getsource(o._auto_create_goose_terminal)
+            assert all("with_model_flag" in inspect.getsource(f) for f in [o._auto_create_qwen_terminal, o._auto_create_kimi_terminal])
+            # Ours: goose and qwen switch live by typing /model into the idle TUI; kimi opens a dialog, so it stays launch-only.
+            import omnigent.runner.app as ra, omnigent.runner.model_option_routes as mr
+            assert all(f"\"{h}\"" in inspect.getsource(x) for h in ["goose-native", "qwen-native"] for x in [ra, mr])
+            assert set(m.PANE_MODEL_SWITCH) == {"goose-native", "qwen-native"}
+            assert m.PANE_MODEL_SWITCH["goose-native"][1]("> Enter to send · Ctrl+J newline")
+            import types, omnigent.harnesses.qwen_native.bridge as qb
+            qb.read_tmux_info = lambda d: {"socket_path": "s", "tmux_target": "t"}
+            pane = ["  >   Type your message or @path/to/file\n"]
+            def fake_tmux(cmd, **kw):
+                if cmd[-1] == "Enter": pane.append("Model: q1\n")
+                return types.SimpleNamespace(stdout="".join(pane))
+            m.subprocess = types.SimpleNamespace(run=fake_tmux)
+            m.switch_model_in_pane("qwen-native", "c", "q1")
+            pane.append(".. (3s · esc to cancel)\n")
+            try:
+                m.switch_model_in_pane("qwen-native", "c", "q1")
+                raise AssertionError("typed /model into a busy qwen")
+            except RuntimeError:
+                pass
+            # Ours: Copilot sessions get the in-session picker; the next turn takes the pick.
+            from omnigent.server.routes._sessions.orchestration import _fetch_model_options
+            assert "copilot_model_listing" in inspect.getsource(mr) and "\"copilot\"" in inspect.getsource(_fetch_model_options)
             '
             # Harness defaults (ours): a defaults file sits under the user file in the real session
             # builders. User key wins, Nix-only key present, lists replaced.
