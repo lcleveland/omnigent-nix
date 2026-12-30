@@ -1,0 +1,15 @@
+Ours, future upstream PR (with first-run-defaults): the REPL terminal's pane env is filtered by its
+sandbox, so OMNIGENT_TERMINAL_THEME never reached `omnigent attach` and the theme picker still
+showed. The launch now passes it through the terminal spec's own env (#38).
+
+--- a/omnigent/runner/native/orchestration.py
++++ b/omnigent/runner/native/orchestration.py
+@@ -11851,6 +11851,8 @@
+         # being on the tmux pane's PATH.
+         command=sys.executable,
+         args=["-m", "omnigent", "attach", session_id, "--server", server_url],
++        # Ours: the pane env is sandbox-filtered; pass the first-run theme through explicitly.
++        env={k: v for k in ("OMNIGENT_TERMINAL_THEME",) if (v := os.environ.get(k))},
+         scrollback=50000,
+         # Defer the REPL process until the first web client attaches (see
+         # docstring): no cost for never-opened terminals, and the REPL

@@ -115,6 +115,8 @@
         # Ours, future upstream PR: first run needs no key press (terminal theme from env; pi and
         # devin trust the session workspace).
         ./patches/py/first-run-defaults.patch
+        # Ours: the REPL terminal gets the first-run theme through its filtered pane env.
+        ./patches/py/first-run-terminal-env.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -646,6 +648,15 @@
             from omnigent.repl._repl import _load_startup_theme
             os.environ["OMNIGENT_TERMINAL_THEME"] = "dark"
             assert _load_startup_theme().name == "dark" and not (Path.home() / ".omnigent/config.yaml").exists()
+            # The REPL terminal pane env is sandbox-filtered, so its launch passes the theme explicitly.
+            import asyncio
+            class Stop(Exception): pass
+            class Reg:
+                async def launch_auxiliary_terminal(self, **kw):
+                    Reg.spec = kw["spec"]; raise Stop
+            try: asyncio.run(o._auto_create_repl_terminal("s1", Reg(), lambda *a: None, server_client=None))
+            except Stop: pass
+            assert Reg.spec.env == {"OMNIGENT_TERMINAL_THEME": "dark"}, Reg.spec.env
             pi = lambda a: o._build_pi_native_args(terminal_launch_args=a, extension_path=Path("e"), session_dir=Path("s"), external_session_id=None)
             from omnigent.harnesses.devin_native.bridge import build_devin_launch_args
             devin = lambda a: build_devin_launch_args(a, config_path=Path("c"), export_path_value=Path("x"))
