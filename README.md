@@ -47,8 +47,8 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
   format. codex (`/etc/codex/config.toml`) and qwen (`/etc/qwen-code/system-defaults.json`) take
   them system-wide: they apply outside omnigent too. devin, opencode, kimi and hermes take them in
   `/etc/omnigent/<family>.{json,toml,yaml}`, which apply only inside omnigent sessions (omnigent
-  merges them when it builds the session config; opencode and hermes sessions only carry the model
-  and provider keys, plus opencode plugins; kimi's reach only interactive kimi sessions, not
+  merges them when it builds the session config; opencode and hermes sessions leave out the keys
+  the session owns, such as hooks, MCP servers, permissions and hermes's messaging gateways; kimi's reach only interactive kimi sessions, not
   headless `kimi -p` or governed ACP runs). All sit under each user's own file, so edits in the
   web UI or the harness win. Project files, `-c` flags and omnigent's session `model` can also
   beat them. Every other family fails eval ("Nix defaults unavailable"); set those
