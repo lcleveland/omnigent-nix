@@ -48,6 +48,7 @@
       };
 
       workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
+      webUi = pkgs.callPackage ./pkgs/omnigent-web-ui.nix { };
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
           (
@@ -59,7 +60,7 @@
               (final: prev: {
                 # Append the Nix overrides (patches/: no installs, sandbox store paths) to omnigent's
                 # own modules, so the daemon and server get them too; grep first so an upstream rename
-                # fails the build. web-ui.py rewrites the web UI's `omni setup` hints the same way.
+                # fails the build. web-ui.py rewrites the (source-built) web UI's `omni setup` hints the same way.
                 omnigent = prev.omnigent.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
                     d=$out/${final.python.sitePackages}/omnigent/onboarding
@@ -76,7 +77,13 @@
                     substituteInPlace $out/${final.python.sitePackages}/omnigent/cli_config.py --replace-fail \
                       '        cmd = " ".join(harness_install_command(QWEN_KEY))' \
                       '        console.print(f"  {harness_install_command(QWEN_KEY)[0]}"); return'
-                    ${final.python.interpreter} ${./patches/web-ui.py} $out/${final.python.sitePackages}/omnigent/server/static/web-ui/assets
+                    ui=$out/${final.python.sitePackages}/omnigent/server/static/web-ui
+                    # Renovate bumps uv.lock, nix-update bumps the UI: fail loudly until both match.
+                    ${lib.optionalString (webUi.version != prev.omnigent.version)
+                      ''echo "omnigent-web-ui is ${webUi.version} but omnigent is ${prev.omnigent.version}: run nix-update --flake omnigent-web-ui --version ${prev.omnigent.version}"; exit 1''
+                    }
+                    rm -r $ui && cp -r ${webUi} $ui && chmod -R u+w $ui
+                    ${final.python.interpreter} ${./patches/web-ui.py} $ui/assets
                   '';
                 });
                 claude-agent-sdk = prev.claude-agent-sdk.overrideAttrs (old: {
@@ -151,6 +158,7 @@
       packages.${system} = {
         inherit omnigent;
         default = omnigent;
+        omnigent-web-ui = webUi;
       }
       // lib.mapAttrs' (_: p: lib.nameValuePair (lib.getName p) p) (harnessPackages pkgsUnfree);
 

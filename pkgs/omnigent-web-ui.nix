@@ -1,0 +1,58 @@
+# omnigent's web UI built from source (web/ at the release tag), so features can ship as
+# patches on web/src. Same bundle the wheel ships; flake.nix swaps it into the venv.
+# shortcut: no binary cache, so every host fetches ~815 MiB of npm deps (~45 s build); add a cache if that hurts.
+{
+  stdenvNoCC,
+  fetchFromGitHub,
+  fetchPnpmDeps,
+  pnpmConfigHook,
+  pnpm_11,
+  lib,
+  nodejs_22,
+}:
+stdenvNoCC.mkDerivation (f: {
+  pname = "omnigent-web-ui";
+  version = "0.27.0";
+  src = fetchFromGitHub {
+    owner = "omnigent-ai";
+    repo = "omnigent";
+    tag = "v${f.version}";
+    hash = "sha256-obF7coSA137GovA86ai7rMkEGYDzccyBUW5+rK/KKk8=";
+  };
+  pnpmWorkspaces = [ "web" ];
+  pnpmDeps = fetchPnpmDeps {
+    inherit (f)
+      pname
+      version
+      src
+      pnpmWorkspaces
+      ;
+    pnpm = pnpm_11;
+    fetcherVersion = 5;
+    hash = "sha256-Mcw3EQvc/xmj2OXMhjAfxbG2IvyARQkp6lJj6NG/3pk=";
+  };
+  nativeBuildInputs = [
+    nodejs_22
+    pnpm_11
+    pnpmConfigHook
+  ];
+  # A version bump with a stale src hash would silently reuse the old source.
+  buildPhase = ''
+    runHook preBuild
+    grep -qx 'version = "${f.version}"' pyproject.toml || { echo "src is not omnigent ${f.version}: update its hash"; exit 1; }
+    pnpm --filter web run build
+    runHook postBuild
+  '';
+  # Vite's outDir is ../omnigent/server/static/web-ui (web/vite.config.ts).
+  installPhase = ''
+    runHook preInstall
+    cp -r omnigent/server/static/web-ui $out
+    runHook postInstall
+  '';
+  meta = {
+    description = "omnigent web UI, built from source";
+    homepage = "https://github.com/omnigent-ai/omnigent";
+    license = lib.licenses.asl20;
+    platforms = [ "x86_64-linux" ];
+  };
+})
