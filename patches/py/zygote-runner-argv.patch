@@ -1,0 +1,17 @@
+Ours, future upstream PR: a zygote-forked harness child kept the zygote's sys.argv, so executors
+that read --conversation-id from it (hermes, cursor) saw none. Headless hermes then ran without its
+per-session HERMES_HOME: no policy hooks, no local provider, and "Hermes isn't configured yet" on a
+host with no ~/.hermes. main(argv) now mirrors its argv into sys.argv (#38).
+
+--- a/omnigent/runtime/harnesses/_runner.py
++++ b/omnigent/runtime/harnesses/_runner.py
+@@ -445,6 +445,9 @@
+         the live process arguments. Tests pass an explicit list.
+     """
+     args = _parse_args(argv if argv is not None else sys.argv[1:])
++    if argv is not None:
++        # Ours: a zygote-forked child keeps the zygote's argv; executors read --conversation-id here.
++        sys.argv = [sys.argv[0], *argv]
+     from omnigent.telemetry.request_headers import set_client_component
+ 
+     set_client_component("harness", args.harness)
