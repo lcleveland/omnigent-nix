@@ -143,6 +143,10 @@ First-run notes:
 
 The package puts nixpkgs tmux, git, uv and bubblewrap first on `PATH` (tuios's tmux shim fails
 omnigent's tmux check). The SDK's bundled `claude` binary is removed (it doesn't run on NixOS).
+The bubblewrap sandbox (agents with `os_env` and no `sandbox.type`) also gets `/nix/store`,
+`/run/current-system` and `/etc/static` read-only, or nothing can start inside it on NixOS. So
+sandboxed agents can read anything in the store: keep secrets out of it (sops-nix/agenix files
+under `/run/secrets` stay hidden).
 
 ## Updating
 
