@@ -122,13 +122,28 @@ in
     }) harnessAttrs;
     features = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "-?[a-z0-9_]+");
-      default = [ ];
+      # Upstream ships these betas off; this is a starting set. Setting the option replaces it.
+      default = [
+        "factory"
+        "factory_home_ideas"
+        "canvas"
+        "usage_page"
+        "session_overview"
+        "side_chat_anchors"
+        "vega_lite_charts"
+        "workspace_sidebar_v2"
+        "pull_requests_v2"
+        "terminal_file_upload"
+        "terminal_theme_colors"
+        "splittable_terminal_view_ui"
+      ];
       example = [
         "factory"
         "-claude_osc_status"
       ];
       description = ''
-        OMNIGENT_FEATURES names (`-name` disables one). Names are checked against the
+        OMNIGENT_FEATURES names (`-name` disables one). Defaults to a starting set of betas
+        (Factory, Canvas, usage pages, the new sidebars); setting this replaces that set. Names are checked against the
         packaged release at build time, so a flag a version bump removed fails the rebuild
         instead of omnigent's startup.
       '';
