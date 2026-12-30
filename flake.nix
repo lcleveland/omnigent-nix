@@ -440,6 +440,10 @@
                   }).systemd.user.services.omnigent.environment.OMNIGENT_HERMES_LOCAL_PROVIDER == "0";
                 "first run defaults: dark theme, trusted workspace" =
                   env.OMNIGENT_TERMINAL_THEME == "dark" && !(env ? OMNIGENT_TRUST_WORKSPACE);
+                # The host hands runners an allowlisted env; the passthrough must carry every setting.
+                "settings reach runners" = lib.elem "OMNIGENT_TERMINAL_THEME" (
+                  lib.splitString "," env.OMNIGENT_RUNNER_ENV_PASSTHROUGH
+                );
                 "first run options reach the service" =
                   let
                     e =
@@ -452,7 +456,9 @@
                         };
                       }).systemd.user.services.omnigent.environment;
                   in
-                  !(e ? OMNIGENT_TERMINAL_THEME) && e.OMNIGENT_TRUST_WORKSPACE == "0";
+                  !(e ? OMNIGENT_TERMINAL_THEME)
+                  && e.OMNIGENT_TRUST_WORKSPACE == "0"
+                  && lib.elem "OMNIGENT_TRUST_WORKSPACE" (lib.splitString "," e.OMNIGENT_RUNNER_ENV_PASSTHROUGH);
                 "local provider defaults set no env" =
                   !(lib.any (n: lib.hasInfix "LOCAL_PROVIDER" n) (lib.attrNames env));
                 "local provider kind, ports and opt-outs reach the service" =

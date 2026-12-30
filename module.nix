@@ -182,7 +182,7 @@ let
   );
 
   # One env for login shells and the service: a mismatch makes `omni` respawn the server.
-  env = {
+  settingsEnv = {
     # harness_install turns on the web UI's harness panel (keys, logins); its installers are
     # patched out at build time, so nothing can install a harness from there.
     OMNIGENT_FEATURES = lib.concatStringsSep "," ([ "harness_install" ] ++ cfg.features);
@@ -190,9 +190,6 @@ let
   }
   // lib.optionalAttrs h.opencode.enable {
     ${opencodeSkip} = "1";
-    # shortcut: a user value replaces this (the assertion below catches a missing entry); merge
-    # comma lists if users need their own passthrough often
-    OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
   }
   // lib.optionalAttrs (cfg.terminalTheme != null) {
     OMNIGENT_TERMINAL_THEME = cfg.terminalTheme;
@@ -213,6 +210,14 @@ let
       lib.filter (f: !h.${f}.localProvider) localProviderFamilies
     )
   );
+  # Runners get an allowlisted env (omnigent host/connect.py), so every setting above is forwarded.
+  # shortcut: a user value replaces this (the assertion below catches a missing entry); merge
+  # comma lists if users need their own passthrough often
+  env = settingsEnv // {
+    OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault (
+      lib.concatStringsSep "," (lib.attrNames settingsEnv)
+    );
+  };
   sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
   # What the rest of the config installs, so a harness the user already has isn't added again.
   # shortcut: matches meta.mainProgram only; wrappers without meta and installs outside this config
@@ -419,10 +424,10 @@ in
         message = "programs.omnigent.service.users must list who the service runs for.";
       }
       {
-        assertion =
-          h.opencode.enable
-          -> lib.elem opencodeSkip (lib.splitString "," sessionEnv.OMNIGENT_RUNNER_ENV_PASSTHROUGH);
-        message = "OMNIGENT_RUNNER_ENV_PASSTHROUGH must include ${opencodeSkip} for the opencode harness.";
+        assertion = lib.all (
+          n: lib.elem n (lib.splitString "," sessionEnv.OMNIGENT_RUNNER_ENV_PASSTHROUGH)
+        ) (lib.attrNames settingsEnv);
+        message = "OMNIGENT_RUNNER_ENV_PASSTHROUGH must include ${lib.concatStringsSep "," (lib.attrNames settingsEnv)} so sessions see these settings.";
       }
       {
         assertion = qwenFixedLists == [ ];
