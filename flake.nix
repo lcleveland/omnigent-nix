@@ -288,6 +288,15 @@
                     };
                   };
               failedAssertions = cfg: lib.filter (a: !a.assertion) (eval cfg).assertions;
+              # Does a failed assertion mention needle?
+              failsWith = needle: cfg: lib.any (a: lib.hasInfix needle a.message) (failedAssertions cfg);
+              defaults = eval {
+                harnesses.codex.settings = {
+                  model = "o3";
+                  model_providers.x.env_key = "X_KEY"; # names a variable: fine
+                };
+                harnesses.qwen.settings.context.fileName = [ "A.md" ]; # a replace list: fine
+              };
               cases = {
                 "enabled harness binaries are installed" = lib.all (n: lib.elem n names) [
                   "codex"
@@ -345,6 +354,29 @@
                 "web UI harness panel is on" = lib.hasInfix "harness_install" env.OMNIGENT_FEATURES;
                 "default betas include factory" = lib.hasInfix ",factory," env.OMNIGENT_FEATURES;
                 "service needs users" = failedAssertions { service.enable = true; } != [ ];
+                "codex and qwen defaults render to their system layers" =
+                  "${defaults.environment.etc."codex/config.toml".source}"
+                  == "${(pkgs.formats.toml { }).generate "codex-settings" {
+                    model = "o3";
+                    model_providers.x.env_key = "X_KEY";
+                  }}"
+                  &&
+                    "${defaults.environment.etc."qwen-code/system-defaults.json".source}"
+                    == "${(pkgs.formats.json { }).generate "qwen-settings" { context.fileName = [ "A.md" ]; }}";
+                "no settings, no system layer" = !(c.environment.etc ? "codex/config.toml");
+                "env_key and replace lists pass" = lib.all (a: a.assertion) defaults.assertions;
+                "claude settings are refused" = failsWith "Nix defaults unavailable for claude" {
+                  harnesses.claude.settings.model = "x";
+                };
+                "a codex provider token is refused" = failsWith "model_providers.x.experimental_bearer_token" {
+                  harnesses.codex.settings.model_providers.x.experimental_bearer_token = "sk";
+                };
+                "free-form env values are refused" = failsWith "mcpServers.a.env.TOKEN" {
+                  harnesses.qwen.settings.mcpServers.a.env.TOKEN = "t";
+                };
+                "a qwen list at a union path is refused" = failsWith "permissions.allow" {
+                  harnesses.qwen.settings.permissions.allow = [ "Bash" ];
+                };
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
             in
@@ -364,6 +396,25 @@
             }/testBuildFailure.log
             touch $out
           '';
+
+          # The Nix copy of qwen's concat/union paths matches the shipped bundle's own schema.
+          qwen-merge-paths =
+            let
+              q = pkgs.qwen-code;
+            in
+            pkgs.runCommand "omnigent-qwen-merge-paths" { } ''
+              export HOME=$TMPDIR
+              chunk=$(grep -l 'function getSettingsSchema(' ${q}/share/qwen-code/chunks/*.js)
+              $(sed -n '1s/^#!//p' ${q}/bin/qwen) --input-type=module -e "
+                const { getSettingsSchema } = await import('$chunk');
+                const walk = (s, p) => Object.entries(s || {}).flatMap(([k, v]) => [
+                  ...(['concat', 'union'].includes(v.mergeStrategy) ? [[...p, k].join('.')] : []),
+                  ...walk(v.properties, [...p, k])]);
+                walk(getSettingsSchema(), []).forEach((p) => console.log(p));" | LC_ALL=C sort > bundle
+              printf '%s\n' ${lib.escapeShellArgs (import ./harness-settings.nix).qwenListMergePaths} | LC_ALL=C sort > nix
+              diff nix bundle
+              touch $out
+            '';
 
           # Only the two CLIs, no bundled claude, and nixpkgs tmux wins over a tmux shim on PATH.
           package-surface = pkgs.runCommand "omnigent-package-surface" { } ''
