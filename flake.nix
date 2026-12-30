@@ -49,6 +49,16 @@
 
       workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
       webUi = pkgs.callPackage ./pkgs/omnigent-web-ui.nix { };
+      # One patch per upstream PR, -p1 at the repo root (wheel paths match it); drop each when its
+      # PR merges. Web UI patches go in pkgs/omnigent-web-ui.nix.
+      pythonPatches = [
+        # omnigent-ai/omnigent#16043: list the Copilot account models in the launch picker.
+        (pkgs.fetchpatch {
+          url = "https://github.com/omnigent-ai/omnigent/compare/89ab24b9fc0e11f2136cdfea0db7768a070c8571...1a04828ad3f0c318fbfd960efdf5cb4f4253c2a6.diff";
+          excludes = [ "tests/*" ];
+          hash = "sha256-0Mh0nca2BvypzvIZPTED8bmgm2jfaBs7U+By743ljZI=";
+        })
+      ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
           (
@@ -63,6 +73,10 @@
                 # fails the build. web-ui.py rewrites the (source-built) web UI's `omni setup` hints the same way.
                 omnigent = prev.omnigent.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
+                    # No fuzz: a patch that no longer applies exactly fails the build.
+                    for p in ${toString pythonPatches}; do
+                      patch -p1 -F0 --no-backup-if-mismatch -d $out/${final.python.sitePackages} -i $p
+                    done
                     d=$out/${final.python.sitePackages}/omnigent/onboarding
                     for f in harness_install extra_install; do
                       for fn in $(grep -oP '^def \K\w+' ${./patches}/$f.py); do
@@ -365,7 +379,14 @@
             def no_prompt(*a, **k): raise AssertionError("qwen still offers an install")
             ui.select = no_prompt
             cc._manage_qwen_harness()
-            ' 
+            # omnigent-ai/omnigent#16043: the copilot launch picker lists models, and the module
+            # stays quiet without the copilot SDK (not in the base package).
+            import asyncio, inspect
+            from omnigent.inner.copilot_models import copilot_model_listing
+            from omnigent.host.connect import HostProcess
+            assert "copilot_model_listing" in inspect.getsource(HostProcess._handle_model_options)
+            assert asyncio.run(copilot_model_listing()) == (None, None)
+            '
             touch $out
           '';
         };
