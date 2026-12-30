@@ -1,0 +1,104 @@
+Ours, not yet upstream (omnigent-ai/omnigent#17533): when Codex routes to a local provider (an adopted
+Ollama or any `local` OpenAI-compatible server), the New Chat list, the launch pick check and the
+in-session list read GET {base_url}/models instead of Codex's OpenAI catalogue. Unreachable means unavailable.
+
+--- a/omnigent/harnesses/codex_native/app_server.py
++++ b/omnigent/harnesses/codex_native/app_server.py
+@@ -2200,6 +2200,33 @@
+     return mark_launch_default(rows, pinned_model)
+ 
+ 
++async def local_codex_model_options(launch: NativeCodexLaunch) -> list[_JsonObject] | None:
++    """Ours (#32): a local provider's own models (``GET {base_url}/models``, Ollama included).
++
++    Codex's ``model/list`` is the OpenAI catalogue, which a local server cannot run.
++
++    :returns: Rows with one default marked, or ``None`` when the provider is unreachable or empty.
++    """
++    import urllib.request
++
++    def fetch() -> object:
++        url = f"{(launch.local_base_url or '').rstrip('/')}/models"
++        with urllib.request.urlopen(url, timeout=3) as response:  # noqa: S310 - configured local URL
++            return json.load(response)["data"]
++
++    try:
++        data = await asyncio.to_thread(fetch)
++    except Exception:  # noqa: BLE001 - unreachable means unavailable, never the OpenAI list
++        log_once(_logger, logging.WARNING, "local provider model list failed", exc_info=True)
++        return None
++    ids = [m["id"] for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
++    rows: list[_JsonObject] = [{"id": i, "model": i, "displayName": i} for i in ids]
++    if not rows:
++        return None
++    rows[0]["isDefault"] = True
++    return mark_launch_default(rows, launch.model)
++
++
+ async def prepare_codex_provider_config(
+     codex_home: Path,
+     config_overrides: Iterable[str],
+@@ -2362,6 +2389,8 @@
+     except Exception:
+         _logger.warning("codex catalog: launch shape resolution failed", exc_info=True)
+         return None
++    if launch.local_base_url:
++        return await local_codex_model_options(launch)
+     fingerprint = codex_catalog_fingerprint(launch, codex_path=codex_path)
+ 
+     async def _probe(*, allow_empty: bool) -> list[_JsonObject] | None:
+@@ -2497,6 +2526,9 @@
+         rows: list[_JsonObject] = [{"id": model, "model": model} for model in listing.ids]
+         rows[0]["isDefault"] = True
+         return CodexLaunchModels(rows=rows, stale=False, cached_fallback=listing.cached)
++    if launch.local_base_url:
++        local = await local_codex_model_options(launch)
++        return CodexLaunchModels(rows=local, stale=False) if local else None
+     if reload:
+         fresh = await codex_reprobed_launch_catalog(codex_path=codex_path, launch=launch)
+         return CodexLaunchModels(rows=fresh, stale=False) if fresh else None
+@@ -4715,6 +4747,8 @@
+     profile: str | None
+     summary: str = ""
+     login_required: bool = False
++    # Ours (#32): a ``local`` provider's base URL, so pickers list its models.
++    local_base_url: str | None = None
+ 
+ 
+ _MODEL_PROVIDER_OVERRIDE_PREFIX = "model_provider="
+@@ -4976,6 +5010,7 @@
+         model=pinned,
+         profile=None,
+         summary=f"provider {entry.name!r} (model={pinned})",
++        local_base_url=family.base_url if entry.kind == LOCAL_KIND else None,
+     )
+ 
+ 
+--- a/omnigent/runner/native_controls.py
++++ b/omnigent/runner/native_controls.py
+@@ -986,7 +986,9 @@
+         from omnigent.harnesses.codex_native.app_server import (
+             client_for_transport,
+             list_codex_model_options,
++            local_codex_model_options,
+             mark_launch_default,
++            resolve_native_codex_launch,
+         )
+         from omnigent.harnesses.codex_native.bridge import read_codex_home_config_model
+         from omnigent.runner.native.orchestration import _AUTO_CODEX_APP_SERVERS
+@@ -998,6 +1000,15 @@
+         )
+         if state is None:
+             raise _CodexNativeModelOptionsNotReady("Codex-native model options are not ready yet.")
++        # Ours (#32): a session routed to a local provider lists that provider's models.
++        spec = await _resolve_session_agent_spec(conv_id)
++        launch = await asyncio.to_thread(resolve_native_codex_launch, model=None, spec=spec)
++        if launch.local_base_url:
++            local = await local_codex_model_options(launch)
++            if local is None:
++                raise RuntimeError("the local provider's model list is unavailable")
++            active = await asyncio.to_thread(read_codex_home_config_model, Path(state.codex_home))
++            return mark_launch_default(local, active)
+ 
+         codex_client = client_for_transport(
+             state.socket_path,
