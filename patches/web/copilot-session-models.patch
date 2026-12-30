@@ -1,0 +1,18 @@
+Ours, not yet upstream (web half): show the server-listed model picker for Copilot sessions.
+
+diff --git a/web/src/lib/composerCapabilities.ts b/web/src/lib/composerCapabilities.ts
+index 405ff7c..b89fa4e 100644
+--- a/web/src/lib/composerCapabilities.ts
++++ b/web/src/lib/composerCapabilities.ts
+@@ -163,9 +163,10 @@ export function modelPickerKindForConv(
+       if (conv?.inferenceConfigured) return "configured";
+       // ACP sessions carry no wrapper label; the server canonicalizes
+       // ``acp:<slug>`` ids to "acp", and builtin ACP rows keep their own id.
++      // Copilot rides the same server-listed picker; its next turn takes the pick.
+       if (
+         conv?.harness &&
+-        (conv.harness === "acp" || acpHarnessIds.has(conv.harness)) &&
++        (conv.harness === "acp" || conv.harness === "copilot" || acpHarnessIds.has(conv.harness)) &&
+         modelOptions.length > 1
+       ) {
+         return "acp";
