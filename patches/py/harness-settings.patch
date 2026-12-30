@@ -1,0 +1,1399 @@
+Ours, future upstream PR: harness settings editor (backend). A host.harness_settings_op frame
+pair and owner-only GET/PUT /v1/hosts/{id}/harnesses/{harness}/settings routes over a per-family
+table of fixed user-level files: secrets redacted in place, compare-and-swap, confirm new commands,
+backup, atomic replace (omnigent-nix #38).
+
+diff --git a/omnigent/host/connect.py b/omnigent/host/connect.py
+index 89de312..dd4b200 100644
+--- a/omnigent/host/connect.py
++++ b/omnigent/host/connect.py
+@@ -122,6 +122,8 @@ from omnigent.host.frames import (
+     HostHarnessLogoutFrame,
+     HostHarnessLogoutResultFrame,
+     HostHarnessReadinessFrame,
++    HostHarnessSettingsOpFrame,
++    HostHarnessSettingsOpResultFrame,
+     HostHarnessStartupFrame,
+     HostHarnessStartupResultFrame,
+     HostHelloFrame,
+@@ -5091,6 +5093,27 @@ class HostProcess:
+             _logger.exception("Harness launch settings failed")
+             return HostHarnessStartupResultFrame(frame.request_id)
+ 
++    def _handle_harness_settings(
++        self, frame: HostHarnessSettingsOpFrame
++    ) -> HostHarnessSettingsOpResultFrame:
++        """Read or write harness settings files locally; secrets stay redacted on the tunnel."""
++        from omnigent.host.harness_settings import SettingsError, run_op
++
++        try:
++            payload = run_op(
++                frame.op, frame.harness, frame.file_id, frame.text, frame.base_hash, frame.confirmed
++            )
++        except SettingsError as exc:
++            return HostHarnessSettingsOpResultFrame(
++                frame.request_id, "failed", exc.detail, exc.status, str(exc)
++            )
++        except Exception:
++            _logger.exception("Harness settings op failed")
++            return HostHarnessSettingsOpResultFrame(
++                frame.request_id, "failed", None, 500, "harness settings op failed; see the host log"
++            )
++        return HostHarnessSettingsOpResultFrame(frame.request_id, "ok", payload)
++
+     def _handle_mcp_servers(self, frame: HostMcpServersFrame) -> HostMcpServersResultFrame:
+         """List user-level MCP servers in a worker thread."""
+         try:
+@@ -7774,6 +7797,9 @@ class HostProcess:
+         elif isinstance(frame, HostHarnessStartupFrame):
+             startup_result = await asyncio.to_thread(self._handle_harness_startup, frame)
+             await self._send_text(ws, self._encode_frame(startup_result))
++        elif isinstance(frame, HostHarnessSettingsOpFrame):
++            settings_result = await asyncio.to_thread(self._handle_harness_settings, frame)
++            await self._send_text(ws, self._encode_frame(settings_result))
+         elif isinstance(frame, HostMcpServersFrame):
+             mcp_result = await asyncio.to_thread(self._handle_mcp_servers, frame)
+             await self._send_text(ws, self._encode_frame(mcp_result))
+diff --git a/omnigent/host/frames.py b/omnigent/host/frames.py
+index e66bf49..951f09e 100644
+--- a/omnigent/host/frames.py
++++ b/omnigent/host/frames.py
+@@ -86,6 +86,8 @@ CAP_CODEX_PLAN_AT_LAUNCH = "codex_plan_at_launch"
+ # The host answers ``host.mcp_servers`` with its user-level MCP inventory:
+ CAP_MCP_INVENTORY = "mcp_inventory"
+ CAP_HARNESS_STARTUP = "harness_startup"
++# The host answers ``host.harness_settings_op`` (read/write of fixed user-level harness files):
++CAP_HARNESS_SETTINGS = "harness_settings"
+ CAP_PLUGINS = "plugins"
+ CAP_SKILL_CONTENT = "skill_content"
+ CAP_WORKFLOWS = "workflows"
+@@ -156,6 +158,7 @@ HOST_CAPABILITIES: list[str] = [
+     CAP_TCP_EGRESS,
+     CAP_MCP_INVENTORY,
+     CAP_HARNESS_STARTUP,
++    CAP_HARNESS_SETTINGS,
+     CAP_REFRESH_HARNESSES,
+     CAP_WORKTREE_CREATE_BUDGET,
+     CAP_HARNESS_ACCOUNTS,
+@@ -348,6 +351,8 @@ class HostFrameKind(str, Enum):
+     MCP_TOOLS_RESULT = "host.mcp_tools_result"
+     HARNESS_STARTUP = "host.harness_startup"
+     HARNESS_STARTUP_RESULT = "host.harness_startup_result"
++    HARNESS_SETTINGS_OP = "host.harness_settings_op"
++    HARNESS_SETTINGS_OP_RESULT = "host.harness_settings_op_result"
+     MCP_SERVERS = "host.mcp_servers"
+     MCP_SERVERS_RESULT = "host.mcp_servers_result"
+     IMPORT_LOCAL = "host.import_local"
+@@ -1588,6 +1593,33 @@ class HostHarnessStartupResultFrame:
+     startup: HarnessStartup | None = None
+ 
+ 
++@dataclass
++class HostHarnessSettingsOpFrame:
++    """Server → host: read or write one harness's fixed user-level settings files.
++
++    Files are named by ``file_id`` from the host's own table; no path travels on the wire.
++    """
++
++    request_id: str
++    op: str
++    harness: str
++    file_id: str | None = None
++    text: str | None = None
++    base_hash: str | None = None
++    confirmed: bool = False
++
++
++@dataclass
++class HostHarnessSettingsOpResultFrame:
++    """Host → server: the op payload, or an HTTP-style status and error (detail in payload)."""
++
++    request_id: str
++    status: str
++    payload: _JsonObject | None = None
++    error_status: int | None = None
++    error: str | None = None
++
++
+ @dataclass
+ class HostMcpServersFrame:
+     """Server → host: list the user-level MCP servers each harness loads."""
+@@ -2194,6 +2226,8 @@ HostFrame = (
+     | HostMcpToolsResultFrame
+     | HostHarnessStartupFrame
+     | HostHarnessStartupResultFrame
++    | HostHarnessSettingsOpFrame
++    | HostHarnessSettingsOpResultFrame
+     | HostMcpServersFrame
+     | HostMcpServersResultFrame
+     | HostImportLocalFrame
+@@ -2982,6 +3016,30 @@ def encode_host_frame(frame: HostFrame) -> str:
+                 "startup": frame.startup.model_dump() if frame.startup is not None else None,
+             }
+         )
++    if isinstance(frame, HostHarnessSettingsOpFrame):
++        return _encode_payload(
++            {
++                "kind": HostFrameKind.HARNESS_SETTINGS_OP.value,
++                "request_id": frame.request_id,
++                "op": frame.op,
++                "harness": frame.harness,
++                "file_id": frame.file_id,
++                "text": frame.text,
++                "base_hash": frame.base_hash,
++                "confirmed": frame.confirmed,
++            }
++        )
++    if isinstance(frame, HostHarnessSettingsOpResultFrame):
++        return _encode_payload(
++            {
++                "kind": HostFrameKind.HARNESS_SETTINGS_OP_RESULT.value,
++                "request_id": frame.request_id,
++                "status": frame.status,
++                "payload": frame.payload,
++                "error_status": frame.error_status,
++                "error": frame.error,
++            }
++        )
+     if isinstance(frame, HostMcpServersFrame):
+         return _encode_payload(
+             {"kind": HostFrameKind.MCP_SERVERS.value, "request_id": frame.request_id}
+@@ -3725,6 +3783,26 @@ def _decode_known_host_frame(
+                 # Keep correlation so malformed replies fail promptly instead of timing out.
+                 startup = None
+             return HostHarnessStartupResultFrame(request_id, startup)
++        case HostFrameKind.HARNESS_SETTINGS_OP:
++            return HostHarnessSettingsOpFrame(
++                request_id=_required_str(msg, "request_id"),
++                op=_required_str(msg, "op"),
++                harness=_required_str(msg, "harness"),
++                file_id=_optional_nullable_str(msg, "file_id"),
++                text=_optional_nullable_str(msg, "text"),
++                base_hash=_optional_nullable_str(msg, "base_hash"),
++                confirmed=msg.get("confirmed") is True,
++            )
++        case HostFrameKind.HARNESS_SETTINGS_OP_RESULT:
++            payload = msg.get("payload")
++            status = msg.get("error_status")
++            return HostHarnessSettingsOpResultFrame(
++                request_id=_required_str(msg, "request_id"),
++                status=_required_str(msg, "status"),
++                payload=payload if isinstance(payload, dict) else None,
++                error_status=status if isinstance(status, int) else None,
++                error=_optional_nullable_str(msg, "error"),
++            )
+         case HostFrameKind.MCP_SERVERS:
+             return HostMcpServersFrame(request_id=_required_str(msg, "request_id"))
+         case HostFrameKind.MCP_SERVERS_RESULT:
+diff --git a/omnigent/host/harness_settings.py b/omnigent/host/harness_settings.py
+new file mode 100644
+index 0000000..c8d3402
+--- /dev/null
++++ b/omnigent/host/harness_settings.py
+@@ -0,0 +1,999 @@
++"""Fixed user-level harness settings files: read them redacted, write them safely.
++
++Each family's table names its files by id, so the server never sends a path. Secrets are
++replaced in place by ``<redacted>`` (comments and layout kept), and a write puts the stored
++value back only where a secret was. A write compare-and-swaps on the sha256 of the bytes on
++disk, asks before any new or changed command, backs the file up, then replaces it atomically.
++Globs: ``*`` any key, ``[]`` any list element, ``**`` any depth; a glob matching a prefix of a
++path covers everything under it (docs/research/sensitive-keys.md in omnigent-nix).
++"""
++
++from __future__ import annotations
++
++import hashlib
++import json
++import os
++import re
++import stat
++import tempfile
++import time
++from collections.abc import Callable
++from pathlib import Path
++from typing import Any, NamedTuple
++
++SENTINEL = "<redacted>"
++# Free-form env and headers maps hold tokens in practice, whatever the key is called.
++COMMON_SECRETS = ("**.env.*", "**.headers.*")
++
++
++class SettingsError(Exception):
++    """An op failure with its HTTP status; ``detail`` goes back to the caller as JSON."""
++
++    def __init__(self, status: int, message: str, **detail: Any) -> None:
++        super().__init__(message)
++        self.status = status
++        self.detail = detail or None
++
++
++class File(NamedTuple):
++    id: str
++    path: Callable[[], Path]
++    fmt: str  # json, jsonc, toml, yaml or dotenv
++    secrets: tuple[str, ...] = ()
++    commands: tuple[str, ...] = ()
++    bang: bool = False  # pi: a secret value starting with "!" also runs as a command
++    unavailable: str | None = None
++
++
++class Family(NamedTuple):
++    files: tuple[File, ...]
++    project_hint: str | None = None
++    layer: Callable[[], Path] | None = None  # Nix layer under files[0] (omnigent-nix #51)
++
++
++def _home(var: str, default: str) -> Path:
++    return Path(os.environ.get(var) or Path.home() / default)
++
++
++def _xdg() -> Path:
++    return Path(os.environ.get("XDG_CONFIG_HOME", "").strip() or Path.home() / ".config")
++
++
++def _defaults(name: str) -> Callable[[], Path]:
++    # Same lookup as omnigent.harness_defaults.load.
++    return lambda: Path(os.environ.get("OMNIGENT_HARNESS_DEFAULTS_DIR") or "/etc/omnigent") / name
++
++
++def _claude() -> Path:
++    from omnigent.onboarding.ambient import claude_user_settings_path
++
++    return claude_user_settings_path()
++
++
++def _goose() -> Path:
++    from omnigent.inner.goose_executor import _goose_source_config_dir
++
++    return _goose_source_config_dir() / "config.yaml"
++
++
++def _kimi() -> Path:
++    from omnigent.harnesses.kimi_native.credentials import resolve_user_kimi_home
++
++    return resolve_user_kimi_home()
++
++
++def _hermes() -> Path:
++    from omnigent.harnesses.hermes_native.models import hermes_home_path
++
++    return hermes_home_path()
++
++
++def _devin() -> Path:
++    from omnigent.harnesses.devin_native.bridge import user_config_path
++
++    return user_config_path().parent
++
++
++def _cursor() -> Path:
++    if os.environ.get("CURSOR_CONFIG_DIR"):
++        return Path(os.environ["CURSOR_CONFIG_DIR"])
++    if os.environ.get("XDG_CONFIG_HOME"):
++        return Path(os.environ["XDG_CONFIG_HOME"]) / "cursor"
++    return Path.home() / ".cursor"
++
++
++_MCP_COMMANDS = ("mcpServers.*.command", "mcpServers.*.args")
++_CODEX_SECRETS = (
++    "model_providers.*.experimental_bearer_token",
++    "model_providers.*.http_headers.*",
++    "mcp_servers.*.env.*",
++    "mcp_servers.*.http_headers.*",
++    "mcp_servers.*.oauth.client_secret",
++    "mcp_enterprise_managed_auth.idp.client_secret",
++    "otel.exporter.*.headers.*",
++    "otel.trace_exporter.*.headers.*",
++    "otel.metrics_exporter.*.headers.*",
++    "features.multi_agent_v2.message_board_remote.bearer_token",
++    "features.network_proxy.credentials.*",
++    "shell_environment_policy.set.*",
++)
++_CODEX_COMMANDS = (
++    "hooks.*[].hooks[].command",
++    "hooks.*[].hooks[].commandWindows",
++    "notify",
++    "mcp_servers.*.command",
++    "mcp_servers.*.args",
++    "mcp_servers.*.http_headers_helper",
++    "otel.headers_helper",
++    "model_providers.*.auth.command",
++    "model_providers.*.auth.args",
++    "model_providers.*.aws.credential_export.command",
++    "model_providers.*.aws.credential_export.args",
++    "model_providers.*.aws.auth_refresh.command",
++    "model_providers.*.aws.auth_refresh.args",
++    "model_providers.*.gateway_oauth.credential_export",
++)
++_UNAVAILABLE_CLAUDE_JSON = (
++    "Claude Code rewrites ~/.claude.json itself while it runs, and it holds the account and"
++    " per-project trust flags; edit MCP servers and /config keys with claude"
++)
++
++# Credential stores (auth.json, .credentials.json, secrets.yaml, credentials/, copilot
++# providers.json) are never listed. Project files are out too: only a hint names them.
++FAMILIES: dict[str, Family] = {
++    "claude": Family(
++        (
++            File(
++                "settings",
++                _claude,
++                "json",
++                ("pluginConfigs.*.mcpServers.*.*",),
++                (
++                    "hooks.*[].hooks[].command",
++                    "hooks.*[].hooks[].args",
++                    "hooks.*[].hooks[].shell",
++                    "statusLine.command",
++                    "subagentStatusLine.command",
++                    "fileSuggestion.command",
++                    "apiKeyHelper",
++                    "awsCredentialExport",
++                    "awsAuthRefresh",
++                    "gcpAuthRefresh",
++                    "otelHeadersHelper",
++                    "processWrapper",
++                    "env.CLAUDE_CODE_SHELL_PREFIX",
++                    "env.CLAUDE_CODE_PROCESS_WRAPPER",
++                    "env.CLAUDE_CODE_SHELL",
++                ),
++            ),
++            File(
++                "claude.json",
++                lambda: Path.home() / ".claude.json",
++                "json",
++                unavailable=_UNAVAILABLE_CLAUDE_JSON,
++            ),
++        ),
++        ".claude/settings.json and .claude/settings.local.json in a project override this",
++    ),
++    "codex": Family(
++        (
++            File(
++                "config",
++                lambda: _home("CODEX_HOME", ".codex") / "config.toml",
++                "toml",
++                _CODEX_SECRETS,
++                _CODEX_COMMANDS,
++            ),
++        ),
++        ".codex/config.toml in a project overrides this",
++        lambda: Path("/etc/codex/config.toml"),
++    ),
++    "pi": Family(
++        (
++            File(
++                "settings",
++                lambda: _home("PI_CODING_AGENT_DIR", ".pi/agent") / "settings.json",
++                "json",
++                (),
++                ("shellCommandPrefix", "shellPath", "npmCommand", "selfUpdateCommand"),
++            ),
++            File(
++                "models",
++                lambda: _home("PI_CODING_AGENT_DIR", ".pi/agent") / "models.json",
++                "json",
++                ("providers.*.apiKey",),
++                bang=True,
++            ),
++            File(
++                "mcp",
++                lambda: _home("PI_CODING_AGENT_DIR", ".pi/agent") / "mcp.json",
++                "json",
++                ("mcpServers.*.oauth.clientSecret",),
++                _MCP_COMMANDS,
++                bang=True,
++            ),
++        ),
++        "a trusted project's .pi/ files override these",
++    ),
++    "opencode": Family(
++        tuple(
++            File(
++                name,
++                lambda name=name: _xdg() / "opencode" / name,
++                "jsonc",
++                (
++                    "provider.*.options.apiKey",
++                    "providers.*.settings.tls.key",
++                    "identities.*.client_secret",
++                    "mcp.*.environment.*",
++                    "mcp.*.oauth.clientSecret",
++                    "mcp.servers.*.environment.*",
++                    "mcp.servers.*.oauth.client_secret",
++                    "formatter.*.environment.*",
++                ),
++                (
++                    "mcp.*.command",
++                    "mcp.servers.*.command",
++                    "lsp.*.command",
++                    "formatter.*.command",
++                    "identities.*.command",
++                    "shell",
++                    "command.*.template",
++                    "commands.*.template",
++                ),
++            )
++            for name in ("opencode.json", "opencode.jsonc")
++        ),
++        "a project's opencode.json(c) overrides these; opencode.jsonc wins over opencode.json",
++        _defaults("opencode.json"),
++    ),
++    "qwen": Family(
++        (
++            File(
++                "settings",
++                lambda: _home("QWEN_HOME", ".qwen") / "settings.json",
++                "json",
++                (
++                    "security.auth.apiKey",
++                    "experimental.liveVoice.apiKey",
++                    "env.*",
++                    "hooks.*[].hooks[].env.*",
++                    "hooks.*[].hooks[].headers.*",
++                    "mcpServers.*.env.*",
++                    "mcpServers.*.headers.*",
++                    "mcpServers.*.oauth.clientSecret",
++                    "modelProviders.*[].generationConfig.customHeaders.*",
++                    "channels.*.token",
++                    "channels.*.clientSecret",
++                    "channels.*.secret",
++                ),
++                (
++                    "hooks.*[].hooks[].command",
++                    "hooks.*[].hooks[].args",
++                    "hooks.*[].hooks[].shell",
++                    *_MCP_COMMANDS,
++                    "mcp.serverCommand",
++                    "tools.discoveryCommand",
++                    "tools.callCommand",
++                    "ui.statusLine.command",
++                    "artifact.host.uploadCommand",
++                ),
++            ),
++        ),
++        ".qwen/settings.json in a project overrides this",
++        lambda: Path("/etc/qwen-code/system-defaults.json"),
++    ),
++    "goose": Family(
++        (
++            File(
++                "config",
++                _goose,
++                "yaml",
++                ("extensions.*.envs.*", "SECURITY_PROMPT_CLASSIFIER_TOKEN"),
++                (
++                    "extensions.*.cmd",
++                    "extensions.*.args",
++                    "GOOSE_SEARCH_PATHS",
++                    "GOOSE_PROMPT_EDITOR",
++                    "GOOSE_SHELL",
++                ),
++            ),
++        ),
++    ),
++    "kimi": Family(
++        (
++            File(
++                "config",
++                lambda: _kimi() / "config.toml",
++                "toml",
++                (
++                    "providers.*.api_key",
++                    "providers.*.custom_headers.*",
++                    "provider_registries.*.api_key",
++                    "services.*.api_key",
++                    "services.*.custom_headers.*",
++                ),
++                (
++                    "hooks[].command",
++                    "environments.*.command",
++                    "environments.*.args",
++                    "environments.*.type",
++                    "environments.*.remoteBin",
++                ),
++            ),
++            File(
++                "tui", lambda: _kimi() / "tui.toml", "toml", (), ("editor.command", "status_line.command")
++            ),
++            File("mcp", lambda: _kimi() / "mcp.json", "json", (), _MCP_COMMANDS),
++        ),
++        "a project's mcp.json overrides the MCP servers",
++        _defaults("kimi.toml"),
++    ),
++    "hermes": Family(
++        (
++            File(
++                "config",
++                lambda: _hermes() / "config.yaml",
++                "yaml",
++                (
++                    "model.api_key",
++                    "providers.*.api_key",
++                    "custom_providers[].api_key",
++                    "fallback_providers[].api_key",
++                    "auxiliary.*.api_key",
++                    "delegation.api_key",
++                    "dashboard.basic_auth.password",
++                    "dashboard.basic_auth.password_hash",
++                    "dashboard.basic_auth.secret",
++                    "mcp_servers.*.oauth.client_secret",
++                    "terminal.docker_env.*",
++                ),
++                (
++                    "hooks.*[].command",
++                    "hooks_auto_accept",
++                    "mcp_servers.*.command",
++                    "mcp_servers.*.args",
++                    "quick_commands.*.command",
++                    "secrets.command.command",
++                    "tts.providers.*.command",
++                    "stt.providers.*.command",
++                    "browser.executable_path",
++                    "browser.chromium_args",
++                    "terminal.shell_init_files",
++                    "terminal.backend",
++                    "terminal.docker_extra_args",
++                ),
++            ),
++            # Every .env value is a secret: the file is write-only through the editor.
++            File("env", lambda: _hermes() / ".env", "dotenv", ("*",)),
++        ),
++        None,
++        _defaults("hermes.yaml"),
++    ),
++    "cursor": Family(
++        (
++            File(
++                "cli-config",
++                lambda: _cursor() / "cli-config.json",
++                "json",
++                (),
++                ("tokenCommand", "awsAuthRefresh", "statusLine.command"),
++            ),
++            File(
++                "mcp",
++                lambda: Path.home() / ".cursor" / "mcp.json",
++                "json",
++                ("mcpServers.*.auth.CLIENT_SECRET",),
++                _MCP_COMMANDS,
++            ),
++            File(
++                "hooks",
++                lambda: Path.home() / ".cursor" / "hooks.json",
++                "json",
++                (),
++                ("hooks.*[].command",),
++            ),
++        ),
++        "a project's .cursor/mcp.json and .cursor/hooks.json add to these",
++    ),
++    "kiro": Family(
++        (
++            File("cli", lambda: _home("KIRO_HOME", ".kiro") / "settings" / "cli.json", "json"),
++            File(
++                "mcp",
++                lambda: _home("KIRO_HOME", ".kiro") / "settings" / "mcp.json",
++                "json",
++                (),
++                _MCP_COMMANDS,
++            ),
++        ),
++        "a workspace's .kiro/settings/ files override these",
++    ),
++    "antigravity": Family(
++        (
++            File(
++                "settings",
++                lambda: Path.home() / ".gemini" / "antigravity-cli" / "settings.json",
++                "json",
++                ("sandboxProxy.http.password", "sandboxProxy.http.username"),
++                ("statusLine.command", "title.command", "editor"),
++            ),
++            File(
++                "mcp",
++                lambda: Path.home() / ".gemini" / "config" / "mcp_config.json",
++                "json",
++                ("mcpServers.*.oauth.clientSecret",),
++                _MCP_COMMANDS,
++            ),
++            File(
++                "hooks",
++                lambda: Path.home() / ".gemini" / "config" / "hooks.json",
++                "json",
++                (),
++                ("**.command",),
++            ),
++        ),
++        "a workspace's .agents/ files add to these",
++    ),
++    "devin": Family(
++        (
++            File(
++                "config",
++                lambda: _devin() / "config.json",
++                "jsonc",
++                ("mcpServers.*.oauthClientSecret", "proxy.url"),
++                ("hooks.*[].hooks[].command", "read_config_from", *_MCP_COMMANDS),
++            ),
++            File(
++                "mcp",
++                lambda: _devin() / "mcp_config.json",
++                "jsonc",
++                ("mcpServers.*.oauthClientSecret",),
++                _MCP_COMMANDS,
++            ),
++        ),
++        "a project's .devin/ files override these",
++        _defaults("devin.json"),
++    ),
++    # The genie model is set here (omnigent-nix #47). shortcut: globs copied from codex, as genie
++    # is a closed-source codex fork; revisit when genie publishes a schema.
++    "genie": Family(
++        (
++            File(
++                "config",
++                lambda: _home("GENIE_HOME", ".genie") / "config.toml",
++                "toml",
++                _CODEX_SECRETS,
++                _CODEX_COMMANDS,
++            ),
++        ),
++    ),
++    # shortcut: ~/.grok/hooks/*.json is a glob, not a fixed file, so it is not listed; add it if
++    # the editor grows multi-file entries.
++    "grok": Family(
++        (
++            File(
++                "config",
++                lambda: _home("GROK_HOME", ".grok") / "config.toml",
++                "toml",
++                (
++                    "model.*.api_key",
++                    "model.*.extra_headers.*",
++                    "telemetry.events_api_key",
++                    "telemetry.mixpanel_token",
++                ),
++                (
++                    "hooks.*[].hooks[].command",
++                    "hooks.*[].hooks[].args",
++                    "ui.notifications.hooks[].command",
++                    "ui.status_line.command",
++                    "auth.auth_provider_command",
++                    "mcp_servers.*.command",
++                    "mcp_servers.*.args",
++                    "mcp_servers.*.headers_helper",
++                ),
++            ),
++            File(
++                "lsp",
++                lambda: _home("GROK_HOME", ".grok") / "lsp.json",
++                "json",
++                (),
++                ("lspServers.*.command",),
++            ),
++        ),
++        "a project's .grok/config.toml and .mcp.json add to these",
++    ),
++    "jcode": Family(
++        (
++            File(
++                "config",
++                lambda: _home("JCODE_HOME", ".jcode") / "config.toml",
++                "toml",
++                (
++                    "providers.*.api_key",
++                    "websearch.bing_api_key",
++                    "safety.email_password",
++                    "safety.telegram_bot_token",
++                    "safety.discord_bot_token",
++                    "safety.jade_relay_token",
++                    "safety.jade_relay_token_id",
++                    "safety.ntfy_topic",
++                ),
++                (
++                    "hooks",
++                    "terminal.spawn_hook",
++                    "terminal.focus_hook",
++                    "dictation.command",
++                    "dictation.recorder",
++                ),
++            ),
++            File("mcp", lambda: Path.home() / ".jcode" / "mcp.json", "json", (), _MCP_COMMANDS),
++        ),
++        "a project's .jcode/mcp.json, .mcp.json and .claude/mcp.json add to the MCP servers",
++    ),
++    "copilot": Family(
++        (
++            File(
++                "settings",
++                lambda: _home("COPILOT_HOME", ".copilot") / "settings.json",
++                "jsonc",
++                ("sandbox.userPolicy.network.proxy.password",),
++                (
++                    "hooks.*[].bash",
++                    "hooks.*[].powershell",
++                    "hooks.*[].command",
++                    "hooks.*[].exec",
++                    "hooks.*[].args",
++                    "statusLine.command",
++                    "powershellFlags",
++                ),
++            ),
++            File(
++                "mcp",
++                lambda: _home("COPILOT_HOME", ".copilot") / "mcp-config.json",
++                "jsonc",
++                (),
++                _MCP_COMMANDS,
++            ),
++            File(
++                "lsp",
++                lambda: _home("COPILOT_HOME", ".copilot") / "lsp-config.json",
++                "jsonc",
++                (),
++                (
++                    "lspServers.*.command",
++                    "lspServers.*.args",
++                    "lspServers.*.bash",
++                    "lspServers.*.powershell",
++                ),
++            ),
++        ),
++        "a repo's .github/copilot/settings.json, .mcp.json and .github/hooks/ add to these",
++    ),
++}
++
++
++def family_of(harness: str) -> str | None:
++    """Map a harness id (``claude-native``, ``agy``, ``codex``) to its family, or None."""
++    from omnigent.harness_aliases import canonicalize_harness
++
++    family = (canonicalize_harness(harness) or harness).removesuffix("-native").removesuffix("-sdk")
++    return family if family in FAMILIES else None
++
++
++# --- key paths and globs -------------------------------------------------------------------
++
++KeyPath = tuple[str | int, ...]
++
++
++def _match(glob: tuple[str, ...], path: tuple[str, ...]) -> bool:
++    if not glob:
++        return True
++    if glob[0] == "**":
++        return _match(glob[1:], path) or (bool(path) and _match(glob, path[1:]))
++    return (
++        bool(path)
++        and (glob[0] == path[0] or (glob[0] == "*" and path[0] != "[]"))
++        and _match(glob[1:], path[1:])
++    )
++
++
++def _hits(globs: tuple[str, ...], path: KeyPath) -> bool:
++    p = tuple("[]" if isinstance(k, int) else k for k in path)
++    return any(_match(tuple(g.replace("[]", ".[]").split(".")), p) for g in globs)
++
++
++def _dot(path: KeyPath) -> str:
++    return "".join(f"[{k}]" if isinstance(k, int) else f".{k}" for k in path).lstrip(".")
++
++
++def _secret(f: File, path: KeyPath) -> bool:
++    return _hits(COMMON_SECRETS + f.secrets, path)
++
++
++def _command(f: File, path: KeyPath, value: object) -> bool:
++    if f.bang and isinstance(value, str) and value.startswith("!") and _secret(f, path):
++        return True
++    return _hits(f.commands, path)
++
++
++# --- formats: each yields leaves (path, value, raw, replace) and a render() -----------------
++
++
++def _line(text: str, index: int) -> int:
++    return text.count("\n", 0, index) + 1
++
++
++_JSON_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
++_JSON_SCALAR = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
++
++
++def _json_spans(text: str, strict: bool) -> list[tuple[KeyPath, int, int, object]]:
++    """Leaf spans of a JSON or JSONC document (comments and trailing commas allowed in JSONC)."""
++    if strict:
++        try:
++            json.loads(text)
++        except json.JSONDecodeError as exc:
++            raise SettingsError(422, f"line {exc.lineno}: {exc.msg}", line=exc.lineno) from exc
++    out: list[tuple[KeyPath, int, int, object]] = []
++    n = len(text)
++
++    def fail(i: int, msg: str) -> SettingsError:
++        return SettingsError(422, f"line {_line(text, i)}: {msg}", line=_line(text, i))
++
++    def skip(i: int) -> int:
++        while i < n:
++            if text[i] in " \t\r\n\ufeff":
++                i += 1
++            elif text.startswith("//", i):
++                j = text.find("\n", i)
++                i = n if j < 0 else j
++            elif text.startswith("/*", i):
++                j = text.find("*/", i + 2)
++                if j < 0:
++                    raise fail(i, "unterminated comment")
++                i = j + 2
++            else:
++                break
++        return i
++
++    def string(i: int) -> tuple[int, str]:
++        m = _JSON_STRING.match(text, i)
++        if not m:
++            raise fail(i, "bad string")
++        try:
++            return m.end(), json.loads(m.group())
++        except json.JSONDecodeError as exc:
++            raise fail(i, "bad string") from exc
++
++    def value(i: int, path: KeyPath) -> int:
++        i = skip(i)
++        if i >= n:
++            raise fail(i, "value expected")
++        if text[i] in "{[":
++            close = "}" if text[i] == "{" else "]"
++            i, index = skip(i + 1), 0
++            while text[i : i + 1] != close:
++                if close == "}":
++                    if text[i : i + 1] != '"':
++                        raise fail(i, "key expected")
++                    i, key = string(i)
++                    i = skip(i)
++                    if text[i : i + 1] != ":":
++                        raise fail(i, "':' expected")
++                    i = value(i + 1, (*path, key))
++                else:
++                    i = value(i, (*path, index))
++                    index += 1
++                i = skip(i)
++                if text[i : i + 1] == ",":
++                    i = skip(i + 1)
++                elif text[i : i + 1] != close:
++                    raise fail(i, f"',' or '{close}' expected")
++            return i + 1
++        if text[i] == '"':
++            end, parsed = string(i)
++        else:
++            m = _JSON_SCALAR.match(text, i)
++            if not m:
++                raise fail(i, "value expected")
++            end, parsed = m.end(), json.loads(m.group())
++        out.append((path, i, end, parsed))
++        return end
++
++    end = skip(value(0, ()))
++    if end < n:
++        raise fail(end, "trailing content")
++    return out
++
++
++def _yaml_spans(text: str) -> list[tuple[KeyPath, int, int, object]]:
++    """Leaf spans from the composed node tree, so the source text can be edited in place."""
++    import yaml
++
++    try:
++        yaml.safe_load(text)
++        root = yaml.compose(text)
++    except yaml.YAMLError as exc:
++        mark = getattr(exc, "problem_mark", None)
++        line = mark.line + 1 if mark else None
++        raise SettingsError(422, f"line {line}: {exc}", line=line) from exc
++    out: list[tuple[KeyPath, int, int, object]] = []
++
++    def walk(node: Any, path: KeyPath, stack: tuple[int, ...]) -> None:
++        if id(node) in stack:
++            return
++        if isinstance(node, yaml.MappingNode):
++            for k, v in node.value:
++                # Merge keys splice the anchor's keys into this map, so secrets there stay secret.
++                if k.tag == "tag:yaml.org,2002:merge":
++                    for m in v.value if isinstance(v, yaml.SequenceNode) else [v]:
++                        walk(m, path, (*stack, id(node)))
++                else:
++                    walk(v, (*path, str(k.value)), (*stack, id(node)))
++        elif isinstance(node, yaml.SequenceNode):
++            for index, v in enumerate(node.value):
++                walk(v, (*path, index), (*stack, id(node)))
++        elif node is not None:
++            start, end = node.start_mark.index, node.end_mark.index
++            # A block scalar's span runs into the next line; keep that newline out of the edit.
++            end -= len(text[start:end]) - len(text[start:end].rstrip())
++            out.append((path, start, end, node.value))
++
++    walk(root, (), ())
++    return out
++
++
++# KEY=value; a " #" after an unquoted value, or after the closing quote, starts a comment.
++_DOTENV = re.compile(
++    r"[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=[ \t]*"
++    r"(\"(?:[^\"\\]|\\.)*\"|'[^']*'|(?:[^\s\"'][^ \t]*(?:[ \t]+[^#\s][^ \t]*)*)?)"
++    r"[ \t]*(?:#.*)?"
++)
++
++
++def _dotenv_spans(text: str) -> list[tuple[KeyPath, int, int, object]]:
++    # shortcut: one KEY=value per line; multi-line quoted values fail as a parse error.
++    out: list[tuple[KeyPath, int, int, object]] = []
++    offset = 0
++    for number, line in enumerate(text.splitlines(keepends=True), 1):
++        body = line.rstrip("\r\n")
++        if body.strip() and not body.lstrip().startswith("#"):
++            m = _DOTENV.fullmatch(body)
++            if not m:
++                raise SettingsError(422, f"line {number}: expected KEY=value", line=number)
++            out.append(((m.group(1),), offset + m.start(2), offset + m.end(2), m.group(2).strip("\"'")))
++        offset += len(line)
++    return out
++
++
++def _leaves(fmt: str, text: str) -> tuple[list[tuple[KeyPath, object, Any, Callable, Any]], Callable]:
++    """Parse *text*; return leaves (path, value, raw, replace, spot) and a render() of the edits.
++
++    ``spot`` names the place in the source: a YAML anchor reached from two paths has one spot.
++    """
++    if fmt == "toml":
++        import tomlkit
++
++        try:
++            doc = tomlkit.parse(text)
++        except tomlkit.exceptions.ParseError as exc:
++            raise SettingsError(422, f"line {exc.line}: {exc}", line=exc.line) from exc
++        out: list[tuple[KeyPath, object, Any, Callable, Any]] = []
++
++        def walk(node: Any, path: KeyPath) -> None:
++            for k, v in list(node.items() if isinstance(node, dict) else enumerate(node)):
++                if isinstance(v, (dict, list)):
++                    walk(v, (*path, k))
++                else:
++                    plain = v.unwrap() if hasattr(v, "unwrap") else v
++                    setter = lambda new, n=node, k=k: n.__setitem__(k, new)  # noqa: E731
++                    out.append(((*path, k), plain, v, setter, (id(node), k)))
++
++        walk(doc, ())
++        return out, doc.as_string
++    if fmt == "yaml":
++        spans = _yaml_spans(text)
++    elif fmt == "dotenv":
++        spans = _dotenv_spans(text)
++    else:
++        spans = _json_spans(text, strict=fmt == "json")
++    edits: dict[int, tuple[int, str]] = {}
++
++    def render() -> str:
++        out_text = text
++        for start in sorted(edits, reverse=True):
++            end, new = edits[start]
++            out_text = out_text[:start] + new + out_text[end:]
++        return out_text
++
++    return [
++        (p, v, text[s:e], lambda new, s=s, e=e: edits.__setitem__(s, (e, new)), s)
++        for p, s, e, v in spans
++    ], render
++
++
++def _secret_leaves(f: File, leaves: list) -> list:
++    """Leaves whose spot is secret under any path that reaches it."""
++    spots = {leaf[4] for leaf in leaves if _secret(f, leaf[0])}
++    return [leaf for leaf in leaves if leaf[4] in spots]
++
++
++def redact(f: File, text: str) -> str:
++    """*text* with every secret value replaced in place by the sentinel."""
++    leaves, render = _leaves(f.fmt, text)
++    sentinel = SENTINEL if f.fmt in ("toml", "dotenv") else json.dumps(SENTINEL)
++    for leaf in _secret_leaves(f, leaves):
++        leaf[3](sentinel)
++    out = render()
++    # Never let a secret out because an edit landed in the wrong place.
++    if any(leaf[1] != SENTINEL for leaf in _secret_leaves(f, _leaves(f.fmt, out)[0])):
++        raise SettingsError(500, "could not redact this file safely")
++    return out
++
++
++def restore(f: File, text: str, old_text: str) -> str:
++    """Put the stored secret back wherever *text* holds the sentinel; elsewhere it is an error."""
++    try:
++        stored = {leaf[0]: leaf[2] for leaf in _secret_leaves(f, _leaves(f.fmt, old_text)[0])}
++    except SettingsError:
++        stored = {}  # an unparsable file on disk has no secret we can place
++    leaves, render = _leaves(f.fmt, text)
++    for path, value, _, replace, _ in leaves:
++        if value == SENTINEL:
++            if path not in stored:
++                raise SettingsError(
++                    422, f"{_dot(path)}: {SENTINEL} can only keep a stored secret", path=_dot(path)
++                )
++            replace(stored[path])
++    return render()
++
++
++def _commands(f: File, text: str) -> dict[KeyPath, object]:
++    return {p: v for p, v, *_ in _leaves(f.fmt, text)[0] if _command(f, p, v)}
++
++
++def _set_paths(fmt: str, text: str) -> set[str]:
++    # Lists are replaced whole by the merge, so a list counts as one leaf.
++    return {
++        _dot(p[: next((i for i, k in enumerate(p) if isinstance(k, int)), len(p))])
++        for p, *_ in _leaves(fmt, text)[0]
++    }
++
++
++# --- ops ---------------------------------------------------------------------------------
++
++
++def _read(path: Path) -> tuple[bytes, int | None]:
++    """The bytes on disk and the file mode; ``(b"", None)`` for a missing file."""
++    try:
++        return path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
++    except FileNotFoundError:
++        return b"", None
++
++
++def _decode(raw: bytes) -> str:
++    try:
++        return raw.decode("utf-8")
++    except UnicodeDecodeError as exc:
++        raise SettingsError(422, "the file is not UTF-8") from exc
++
++
++def _describe(family: str, f: File) -> dict[str, Any]:
++    fam = FAMILIES[family]
++    out: dict[str, Any] = {
++        "id": f.id,
++        "name": f.path().name,
++        "format": f.fmt,
++        "project_hint": fam.project_hint,
++        "unavailable": f.unavailable,
++    }
++    if f.unavailable:
++        return out
++    raw, mode = _read(f.path())
++    out.update(exists=mode is not None, hash=hashlib.sha256(raw).hexdigest(), text=None, overrides=[])
++    try:
++        text = _decode(raw)
++        out["text"] = redact(f, text) if text else ""
++    except SettingsError as exc:
++        # shortcut: an unparsable file can't be redacted, so its text is withheld; the editor can still overwrite it.
++        out["error"] = str(exc)
++        text = None
++    if f is not fam.files[0] or fam.layer is None:
++        reason = "Nix defaults cover only the main settings file" if fam.layer else (
++            f"Nix defaults unavailable for {family}; set it in the web UI"
++        )
++        out["nix"] = {"text": None, "unavailable": reason}
++        return out
++    layer = fam.layer()
++    if not layer.is_file():
++        out["nix"] = {"text": None, "unavailable": "no Nix defaults are set"}
++        return out
++    layer_fmt = {".toml": "toml", ".yaml": "yaml"}.get(layer.suffix, "json")
++    layer_text = layer.read_text(encoding="utf-8")
++    try:
++        out["nix"] = {"text": redact(f._replace(fmt=layer_fmt), layer_text), "unavailable": None}
++    except SettingsError as exc:
++        out["nix"] = {"text": None, "unavailable": f"the Nix layer did not parse: {exc}"}
++        return out
++    if text:
++        out["overrides"] = sorted(_set_paths(f.fmt, text) & _set_paths(layer_fmt, layer_text))
++    return out
++
++
++def _write(family: str, f: File, text: str | None, base_hash: str | None, confirmed: bool) -> dict:
++    if f.unavailable:
++        raise SettingsError(403, f.unavailable)
++    if text is None or base_hash is None:
++        raise SettingsError(422, "text and base_hash are required")
++    _leaves(f.fmt, text)  # parse first: 422 with the line
++    # Follow a symlink so the link survives; a read-only (Nix store) target fails below.
++    target = Path(os.path.realpath(f.path()))
++    raw, mode = _read(target)
++    # shortcut: a write landing between this check and os.replace is lost; add a lock file if harnesses race the editor
++    if hashlib.sha256(raw).hexdigest() != base_hash:
++        raise SettingsError(409, "the file changed on disk; reload it before saving")
++    old_text = _decode(raw) if raw else ""
++    final = restore(f, text, old_text)
++    new_commands = _commands(f, final)  # also proves the restored text still parses
++    try:
++        old_commands = _commands(f, old_text)
++    except SettingsError:
++        old_commands = {}  # nothing in a broken file counts as already trusted
++    changed = [
++        {"path": _dot(p), "value": v if isinstance(v, str) else str(v)}
++        for p, v in new_commands.items()
++        if p not in old_commands or old_commands[p] != v
++    ]
++    if changed and not confirmed:
++        raise SettingsError(428, "confirm the new or changed commands", commands=changed)
++    try:
++        if mode is None:
++            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
++        else:
++            epoch = int(time.time())
++            while True:  # never overwrite an earlier backup
++                try:
++                    fd = os.open(f"{target}.bak-{epoch}", os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
++                    break
++                except FileExistsError:
++                    epoch += 1
++            with os.fdopen(fd, "wb") as fh:
++                fh.write(raw)
++        fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
++        try:
++            with os.fdopen(fd, "wb") as fh:
++                fh.write(final.encode("utf-8"))
++                fh.flush()
++                os.fsync(fh.fileno())
++            os.chmod(tmp, 0o600 if mode is None else mode)
++            os.replace(tmp, target)
++        except BaseException:
++            Path(tmp).unlink(missing_ok=True)
++            raise
++    except PermissionError as exc:
++        raise SettingsError(403, "the file is read-only here (managed by Nix?)") from exc
++    return _describe(family, f)
++
++
++def run_op(
++    op: str,
++    harness: str,
++    file_id: str | None = None,
++    text: str | None = None,
++    base_hash: str | None = None,
++    confirmed: bool = False,
++) -> dict[str, Any]:
++    """Dispatch a ``host.harness_settings_op``; raises SettingsError with an HTTP status."""
++    family = family_of(harness)
++    if family is None:
++        raise SettingsError(404, "settings are not editable for this harness")
++    files = FAMILIES[family].files
++    if op == "read":
++        return {"harness": family, "files": [_describe(family, f) for f in files]}
++    if op == "write":
++        f = next((f for f in files if f.id == file_id), None)
++        if f is None:
++            raise SettingsError(404, f"unknown settings file {file_id!r}")
++        return _write(family, f, text, base_hash, confirmed)
++    raise SettingsError(400, f"unknown op {op!r}")
+diff --git a/omnigent/server/app.py b/omnigent/server/app.py
+index b9ed569..8d76a95 100644
+--- a/omnigent/server/app.py
++++ b/omnigent/server/app.py
+@@ -7375,6 +7375,7 @@ def create_app(
+     # except (a hidden failure). No host_store = host support is simply
+     # not enabled (host connects get 404), rather than silently broken.
+     if host_store is not None:
++        from omnigent.server.routes.harness_settings import create_harness_settings_router
+         from omnigent.server.routes.harness_startup import create_harness_startup_router
+         from omnigent.server.routes.host_tunnel import create_host_tunnel_router
+         from omnigent.server.routes.hosts import create_hosts_router
+@@ -7453,6 +7454,11 @@ def create_app(
+             prefix="/v1",
+             tags=["hosts"],
+         )
++        app.include_router(
++            create_harness_settings_router(host_registry, host_store, auth_provider=auth_provider),
++            prefix="/v1",
++            tags=["hosts"],
++        )
+         app.include_router(
+             create_plugins_router(host_registry, host_store, auth_provider=auth_provider),
+             prefix="/v1",
+diff --git a/omnigent/server/host_registry.py b/omnigent/server/host_registry.py
+index 42ddb59..e4c11f8 100644
+--- a/omnigent/server/host_registry.py
++++ b/omnigent/server/host_registry.py
+@@ -47,6 +47,7 @@ from omnigent.host.frames import (
+     HostDiskStatusFrame,
+     HostHelloFrame,
+     HostMcpServersResultFrame,
++    HostHarnessSettingsOpResultFrame,
+     HostMcpToolsResultFrame,
+     HostPluginsResultFrame,
+     HostProbeAccountsFrame,
+@@ -115,6 +116,14 @@ def _fail_pending_harness_startup(conn: HostConnection) -> None:
+             future.set_result(None)
+ 
+ 
++def _fail_pending_harness_settings(conn: HostConnection) -> None:
++    """Settle harness settings ops when their tunnel can no longer reply."""
++    while conn.pending_harness_settings:
++        _, future = conn.pending_harness_settings.popitem()
++        if not future.done():
++            future.set_result(None)
++
++
+ def _fail_pending_imports(conn: HostConnection) -> None:
+     """Fail the connection's in-flight import streams immediately.
+ 
+@@ -716,6 +725,9 @@ class HostConnection:
+     pending_harness_startup: dict[str, asyncio.Future[HarnessStartup | None]] = field(
+         default_factory=dict
+     )
++    pending_harness_settings: dict[str, asyncio.Future[HostHarnessSettingsOpResultFrame | None]] = (
++        field(default_factory=dict)
++    )
+     pending_plugins: dict[str, asyncio.Future[HostPluginsResultFrame]] = field(
+         default_factory=dict
+     )
+@@ -905,6 +917,7 @@ class HostRegistry:
+                 old.outbound_queue.put_nowait(None)
+                 _fail_pending_imports(old)
+                 _fail_pending_harness_startup(old)
++                _fail_pending_harness_settings(old)
+                 _fail_pending_plugins(old)
+                 _fail_pending_workspace_calls(old)
+                 _fail_pending_skill_content(old)
+@@ -992,6 +1005,7 @@ class HostRegistry:
+         removed.outbound_queue.put_nowait(None)
+         _fail_pending_imports(removed)
+         _fail_pending_harness_startup(removed)
++        _fail_pending_harness_settings(removed)
+         _fail_pending_plugins(removed)
+         _fail_pending_workspace_calls(removed)
+         _fail_pending_skill_content(removed)
+diff --git a/omnigent/server/routes/harness_settings.py b/omnigent/server/routes/harness_settings.py
+new file mode 100644
+index 0000000..c5a0c68
+--- /dev/null
++++ b/omnigent/server/routes/harness_settings.py
+@@ -0,0 +1,100 @@
++"""Owner-only access to a connected host's raw harness settings files."""
++
++from __future__ import annotations
++
++import asyncio
++import secrets
++from typing import Any
++
++from fastapi import APIRouter, HTTPException, Request
++from pydantic import BaseModel
++
++from omnigent.host.frames import (
++    CAP_HARNESS_SETTINGS,
++    HostHarnessSettingsOpFrame,
++    encode_host_frame,
++)
++from omnigent.host.harness_settings import family_of
++from omnigent.server.auth import AuthProvider
++from omnigent.server.host_registry import HostRegistry
++from omnigent.server.routes._auth_helpers import require_user
++from omnigent.server.routes._host_launch import host_absent_error, resolve_host_owner
++from omnigent.stores.host_store import HostStore
++
++_SETTINGS_TIMEOUT_S = 15.0
++
++
++class SettingsWrite(BaseModel):
++    text: str
++    base_hash: str
++    confirmed: bool = False
++
++
++def create_harness_settings_router(
++    host_registry: HostRegistry,
++    host_store: HostStore,
++    *,
++    auth_provider: AuthProvider | None = None,
++) -> APIRouter:
++    """Build the harness settings routes, mounted under /v1."""
++    router = APIRouter()
++
++    async def run(request: Request, host_id: str, harness: str, **fields: Any) -> dict[str, Any]:
++        user_id = require_user(request, auth_provider)
++        host = await asyncio.to_thread(
++            resolve_host_owner, user_id=user_id, host_id=host_id, host_store=host_store
++        )
++        family = family_of(harness)
++        if family is None:
++            raise HTTPException(404, "settings are not editable for this harness")
++        conn = host_registry.get(host_id)
++        if conn is None:
++            raise host_absent_error(host)
++        if CAP_HARNESS_SETTINGS not in conn.hello.capabilities:
++            raise HTTPException(501, "update the host to edit harness settings")
++        request_id = secrets.token_hex(8)
++        future = asyncio.get_running_loop().create_future()
++        conn.pending_harness_settings[request_id] = future
++        try:
++            host_registry.send_text(
++                conn,
++                encode_host_frame(HostHarnessSettingsOpFrame(request_id, harness=family, **fields)),
++            )
++            result = await asyncio.wait_for(future, timeout=_SETTINGS_TIMEOUT_S)
++        except ConnectionError as exc:
++            raise HTTPException(502, "host connection lost") from exc
++        except TimeoutError as exc:
++            raise HTTPException(504, "host settings request timed out") from exc
++        finally:
++            conn.pending_harness_settings.pop(request_id, None)
++        if result is None:
++            raise HTTPException(502, "host connection lost")
++        if result.status != "ok":
++            # 409/422/428 carry their detail (stale hash, error line, commands to confirm).
++            raise HTTPException(
++                result.error_status or 502, {"error": result.error, **(result.payload or {})}
++            )
++        return result.payload or {}
++
++    @router.get("/hosts/{host_id}/harnesses/{harness}/settings")
++    async def get_harness_settings(request: Request, host_id: str, harness: str) -> dict[str, Any]:
++        """Read the harness's user-level settings files, secrets redacted."""
++        return await run(request, host_id, harness, op="read")
++
++    @router.put("/hosts/{host_id}/harnesses/{harness}/settings/{file_id}")
++    async def put_harness_settings(
++        request: Request, host_id: str, harness: str, file_id: str, body: SettingsWrite
++    ) -> dict[str, Any]:
++        """Write one settings file: compare-and-swap, confirm new commands, back up first."""
++        return await run(
++            request,
++            host_id,
++            harness,
++            op="write",
++            file_id=file_id,
++            text=body.text,
++            base_hash=body.base_hash,
++            confirmed=body.confirmed,
++        )
++
++    return router
+diff --git a/omnigent/server/routes/host_tunnel.py b/omnigent/server/routes/host_tunnel.py
+index 38e23ff..e797a85 100644
+--- a/omnigent/server/routes/host_tunnel.py
++++ b/omnigent/server/routes/host_tunnel.py
+@@ -64,6 +64,7 @@ from omnigent.host.frames import (
+     HostHarnessLoginResultFrame,
+     HostHarnessLogoutResultFrame,
+     HostHarnessReadinessFrame,
++    HostHarnessSettingsOpResultFrame,
+     HostHarnessStartupResultFrame,
+     HostHelloFrame,
+     HostImportedLocalSession,
+@@ -1544,6 +1545,11 @@ async def _receive_loop(
+             if startup_future is not None and not startup_future.done():
+                 startup_future.set_result(frame.startup)
+             continue
++        if isinstance(frame, HostHarnessSettingsOpResultFrame):
++            settings_future = conn.pending_harness_settings.pop(frame.request_id, None)
++            if settings_future is not None and not settings_future.done():
++                settings_future.set_result(frame)
++            continue
+         if isinstance(frame, HostSetMcpServerEnabledResultFrame):
+             enabled_future = conn.pending_mcp_server_enabled.pop(frame.request_id, None)
+             if enabled_future is not None and not enabled_future.done():
