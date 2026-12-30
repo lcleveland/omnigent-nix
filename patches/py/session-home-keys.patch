@@ -1,0 +1,157 @@
+Ours, future upstream PR: per-session homes pass the user's keys (#48, research on branch
+research/per-session-homes). Applies after harness-defaults.patch.
+- hermes: _USER_CONFIG_KEYS allowlist -> _SESSION_DENIED_KEYS denylist of the messaging and
+  gateway roots, plus terminal.cwd. hooks.pre_tool_call, hooks_auto_accept and
+  mcp_servers.omnigent are written over the user's after the merge. Delegated children on the
+  default backend fire pre_tool_call (same home, same hook manager), so delegation passes.
+  Risk: the user's other hooks events now run without hermes's consent prompt, because the
+  session forces hooks_auto_accept; edits from the omnigent settings editor sit behind its
+  command-confirm step, hand edits to ~/.hermes/config.yaml do not.
+- opencode: every top-level user key the session does not own is carried over. opencode 2.6.7
+  normalizes a file mixing v1 and v2 keys (native wins on conflict, as a diagnostic), and the
+  ask-all permissions rule stays last, so v1 tools/agent permissions cannot outrank it.
+- kimi governed ACP: the allowlist stays, widened by seven keys checked against kimi 2.11.1.
+
+--- a/omnigent/harnesses/hermes_native/bridge.py
++++ b/omnigent/harnesses/hermes_native/bridge.py
+@@ -270,16 +270,21 @@
+     return env
+ 
+ 
+-# Keys from the user's ``~/.hermes/config.yaml`` that the per-session
+-# HERMES_HOME needs for config migrations and inference-provider authentication.
+-_USER_CONFIG_KEYS = frozenset(
++# A messaging gateway in the session home fights the user's own for bot tokens; the hook and
++# MCP keys need no entry, since omnigent writes its own over them after this merge.
++_SESSION_DENIED_KEYS = frozenset(
+     {
+-        "_config_version",
+-        "model",
+-        "providers",
+-        "custom_providers",
+-        "fallback_providers",
+-        "credential_pool_strategies",
++        "gateway",
++        "platforms",
++        "telegram",
++        "discord",
++        "slack",
++        "whatsapp",
++        "signal",
++        "mattermost",
++        "matrix",
++        "webapp",
++        "dashboard",
+     }
+ )
+ 
+@@ -287,18 +292,21 @@
+ 
+ 
+ def _load_user_hermes_config() -> _ConfigObject:
+-    """Load config-version and inference keys from the user's ``~/.hermes/config.yaml``."""
++    """Load the user's ``~/.hermes/config.yaml``, minus the keys a session must not inherit."""
+     from omnigent import harness_defaults
+ 
+     user_config = Path.home() / ".hermes" / "config.yaml"
+-    # shortcut: admin defaults pass the same _USER_CONFIG_KEYS filter, so only model/provider keys reach the session; drop with the per-session-homes denylist flip
+     full = harness_defaults.load("hermes")
+     try:
+         import yaml
+ 
+         if user_config.is_file():
+             full = harness_defaults.under(full, yaml.safe_load(user_config.read_text()) or {})
+-        return {k: v for k, v in full.items() if k in _USER_CONFIG_KEYS}
++        kept = {k: v for k, v in full.items() if k not in _SESSION_DENIED_KEYS}
++        # An absolute terminal.cwd would run commands outside the session workspace.
++        if isinstance(kept.get("terminal"), dict):
++            kept["terminal"] = {k: v for k, v in kept["terminal"].items() if k != "cwd"}
++        return kept
+     except Exception:
+         _logger.debug("Failed to load user Hermes config at %s", user_config, exc_info=True)
+         return {}
+--- a/omnigent/harnesses/opencode_native/provider.py
++++ b/omnigent/harnesses/opencode_native/provider.py
+@@ -832,7 +832,6 @@
+     from omnigent.harnesses.opencode_native.bridge import user_opencode_config_paths
+ 
+     # Admin defaults sit under every user file.
+-    # shortcut: the session keeps only providers, model and plugins from this, so other Nix keys don't reach it; drop with an upstream allowlist->denylist flip
+     merged = harness_defaults.load("opencode")
+     loaded_any = bool(merged)
+     for user_path in user_opencode_config_paths():
+@@ -1001,6 +1000,27 @@
+     return servers
+ 
+ 
++# Keys the session owns or merges above; mcp stays out so the agent spec is the whole tool list.
++# shortcut: policies/automations denied until checked against the permission.asked gate.
++_SESSION_OWNED_KEYS = frozenset(
++    {
++        "$schema",
++        "provider",
++        "providers",
++        "model",
++        "plugin",
++        "plugins",
++        "mcp",
++        "permission",
++        "permissions",
++        "instructions",
++        "server",
++        "policies",
++        "automations",
++    }
++)
++
++
+ def maybe_merge_user_provider_config(
+     config: dict[str, object], *, include_user_mcp_servers: bool = True
+ ) -> dict[str, object]:
+@@ -1010,7 +1030,8 @@
+     The per-session ``XDG_CONFIG_HOME`` hides ``~/.config/opencode``, so resolve the
+     user's config the way OpenCode does (``config.json``, ``opencode.json`` and
+     ``opencode.jsonc`` deep-merged, later files win) and carry over its providers,
+-    default model, plugins and (when explicitly requested) MCP servers. Both v1
++    default model, plugins, (when explicitly requested) MCP servers and every other
++    top-level key the session does not own (``_SESSION_OWNED_KEYS``). Both v1
+     (``provider``, ``plugin``, flat ``mcp``) and v2 (``providers``, ``plugins``,
+     ``mcp.servers``) spellings are read; the result uses v2 keys only.
+     Synthesized entries always win; the user's model applies only when none is set.
+@@ -1068,6 +1089,10 @@
+         mcp_block["servers"] = servers
+         result["mcp"] = mcp_block
+ 
++    for key, value in user.items():
++        if key not in _SESSION_OWNED_KEYS:
++            result.setdefault(key, value)
++
+     result.setdefault("$schema", OPENCODE_CONFIG_SCHEMA)
+     return result
+ 
+--- a/omnigent/inner/kimi_acp_executor.py
++++ b/omnigent/inner/kimi_acp_executor.py
+@@ -165,6 +165,14 @@
+     "default_provider",
+     "thinking",
+     "model_catalog",
++    # Reviewed against kimi 2.11.1: model, UX and telemetry only, none can approve a tool.
++    "secondary_model",
++    "model_overrides",
++    "provider_registries",
++    "loop_control",
++    "auto_session_title",
++    "telemetry",
++    "disable_feedback_survey",
+ )
+ _AUTH_ENTRIES = ("credentials", "oauth")
+ # Home entries Kimi reloads that the sandboxed process must not change. Kimi
+@@ -243,7 +251,7 @@
+     """Render the private ``config.toml`` for a governed Kimi process.
+ 
+     :param user_config_text: The user's ``config.toml``, or ``None`` when absent.
+-        Only model and provider settings are kept.
++        Only the reviewed model, UX and telemetry keys are kept.
+     :param skills_dirs: Extra skill directories to load.
+     :returns: TOML text.
+     """
