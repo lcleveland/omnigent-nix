@@ -79,6 +79,8 @@
         ./patches/py/7502-opencode-models.patch
         # Ours, not upstream yet: kiro launch model picker. Web half in patches/web/.
         ./patches/py/kiro-launch-models.patch
+        # Ours, not upstream yet: goose, qwen and kimi launch model pickers. Web half in patches/web/.
+        ./patches/py/config-launch-models.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -430,6 +432,20 @@
             from omnigent.harnesses.opencode_native.provider import build_opencode_config
             cfg = build_opencode_config(model="a/x", gateway=None, mcp_servers={}, plugin_paths=[], instructions=None)
             assert cfg["model"] == "a/x"
+            # Ours: goose, qwen and kimi list launch models from their own config, offline.
+            assert all(f"\"{h}\"" in handler for h in ["goose-native", "qwen-native", "kimi-native"])
+            from omnigent import native_config_models as m
+            rows = m.parse_goose_models("GOOSE_PROVIDER: p\nGOOSE_MODEL: a\nGOOSE_LEAD_MODEL: b\nGOOSE_PLANNER_PROVIDER: q\nGOOSE_PLANNER_MODEL: c\n")
+            assert [(r["id"], r["isDefault"]) for r in rows] == [("a", True), ("b", False)]
+            rows = m.parse_qwen_models("{\"model\": {\"name\": \"y\"}, \"modelProviders\": {\"openai\": [{\"id\": \"x\"}, {\"id\": \"y\"}], \"gemini\": [{\"id\": \"x\"}]}}")
+            assert [(r["id"], r["isDefault"]) for r in rows] == [("x", False), ("y", True)]
+            assert [r["id"] for r in m.parse_kimi_models("{\"providers\": {}, \"models\": {\"k2\": {}, \"k3\": {}}}")] == ["k2", "k3"]
+            # The launch pick reaches the CLI: -m for qwen and kimi unless the user passed one, GOOSE_MODEL for goose.
+            assert m.with_model_flag(["--yolo"], "k2") == ["-m", "k2", "--yolo"]
+            assert m.with_model_flag(["--model=u"], "k2") == ["--model=u"] and m.with_model_flag([], None) == []
+            import omnigent.runner.native.orchestration as o
+            assert "GOOSE_MODEL" in inspect.getsource(o._auto_create_goose_terminal)
+            assert all("with_model_flag" in inspect.getsource(f) for f in [o._auto_create_qwen_terminal, o._auto_create_kimi_terminal])
             '
             touch $out
           '';

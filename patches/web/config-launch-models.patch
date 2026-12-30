@@ -1,0 +1,33 @@
+Ours, not yet upstream (web half): list goose, qwen and kimi models in the new-chat picker over #18051's hostModels path.
+
+diff --git a/web/src/lib/nativeCodingAgents.ts b/web/src/lib/nativeCodingAgents.ts
+index dbf3236..221bcc6 100644
+--- a/web/src/lib/nativeCodingAgents.ts
++++ b/web/src/lib/nativeCodingAgents.ts
+@@ -244,6 +244,8 @@ export const NATIVE_CODING_AGENTS = [
+     displayName: "Goose",
+     iconKind: "goose",
+     sortRank: 60,
++    // `hostModels` lists config.yaml's models and pins the pick with GOOSE_MODEL.
++    capabilities: ["hostModels"],
+   },
+   {
+     // qwen has no brand glyph yet, so it falls back to the generic bot icon
+@@ -257,6 +259,8 @@ export const NATIVE_CODING_AGENTS = [
+     displayName: "Qwen Code",
+     iconKind: "qwen",
+     sortRank: 60,
++    // `hostModels` lists settings.json's modelProviders and pins the pick with `-m`.
++    capabilities: ["hostModels"],
+   },
+   {
+     key: "kimi",
+@@ -266,6 +270,8 @@ export const NATIVE_CODING_AGENTS = [
+     displayName: "Kimi",
+     iconKind: "kimi",
+     sortRank: 70,
++    // `hostModels` lists `kimi provider list` aliases and pins the pick with `-m`.
++    capabilities: ["hostModels"],
+   },
+   {
+     // hermes has no brand glyph yet, so it falls back to the generic bot icon
