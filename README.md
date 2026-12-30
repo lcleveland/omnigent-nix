@@ -56,6 +56,11 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
   under an `env` or `headers` map are refused at eval (name a variable with `env_key` and the like
   instead). qwen lists at its concat/union merge paths (`permissions.allow`, `hooks.*`, …) are
   refused too, because users could never remove them.
+- `programs.omnigent.harnesses.hermes.localProvider` (default `true`): hermes sessions run on
+  omnigent's detected local provider (Ollama, or a vLLM, LM Studio or llama.cpp server on its
+  default port 8000, 1234 or 8080), and the hermes model menu lists that server's models. Set it
+  `false` to use hermes's own provider config (`~/.hermes`). Your own `--provider`/`--model` launch
+  args still win.
 - `programs.omnigent.service.{enable,users,startAtBoot}`: a systemd user service running
   `omni host-service-entry --local` for the listed `users` (required). It starts at login, or at
   boot with `startAtBoot = true` (enables linger for those users; keyring keys can't be read until

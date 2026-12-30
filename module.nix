@@ -177,7 +177,8 @@ let
     # shortcut: a user value replaces this (the assertion below catches a missing entry); merge
     # comma lists if users need their own passthrough often
     OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
-  };
+  }
+  // lib.optionalAttrs (!h.hermes.localProvider) { OMNIGENT_HERMES_LOCAL_PROVIDER = "0"; };
   sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
   # What the rest of the config installs, so a harness the user already has isn't added again.
   # shortcut: matches meta.mainProgram only; wrappers without meta and installs outside this config
@@ -216,42 +217,52 @@ in
   options.programs.omnigent = {
     enable = lib.mkEnableOption "omnigent";
     package = lib.mkPackageOption pkgs "omnigent" { };
-    harnesses = lib.mapAttrs (family: attr: {
-      enable = lib.mkEnableOption "the ${family} harness";
-      package = lib.mkPackageOption pkgs attr { };
-      settings = lib.mkOption {
-        inherit (settingsFormats.${family}) type;
-        default = { };
-        description =
-          if settingsEtc ? ${family} then
-            ''
-              ${family} defaults, written to `/etc/${settingsEtc.${family}}`. ${
-                if lib.hasPrefix "omnigent/" settingsEtc.${family} then
-                  "They apply only inside omnigent sessions, merged"
-                else
-                  "They apply outside omnigent too, and sit"
-              } under the user's own file, so web UI and in-harness edits
-              win. Project files, `-c` flags and omnigent's session `model` can also beat them.${
-                lib.optionalString
-                  (lib.elem family [
-                    "opencode"
-                    "hermes"
-                  ])
-                  " A session leaves out the keys it owns (hooks, MCP servers, permissions${
-                     lib.optionalString (family == "hermes") ", messaging gateways"
-                   })."
-              }
-              No secrets: the Nix store is world-readable, so keys, tokens and every `env`/`headers`
-              value are refused at eval.${
-                lib.optionalString (
-                  family == "qwen"
-                ) " Lists at qwen's concat/union merge paths are refused too: users could never remove them."
-              }
-            ''
-          else
-            "Nix defaults unavailable for ${family}; set it in the web UI. Any value fails eval.";
-      };
-    }) harnessAttrs;
+    harnesses = lib.mapAttrs (
+      family: attr:
+      {
+        enable = lib.mkEnableOption "the ${family} harness";
+        package = lib.mkPackageOption pkgs attr { };
+        settings = lib.mkOption {
+          inherit (settingsFormats.${family}) type;
+          default = { };
+          description =
+            if settingsEtc ? ${family} then
+              ''
+                ${family} defaults, written to `/etc/${settingsEtc.${family}}`. ${
+                  if lib.hasPrefix "omnigent/" settingsEtc.${family} then
+                    "They apply only inside omnigent sessions, merged"
+                  else
+                    "They apply outside omnigent too, and sit"
+                } under the user's own file, so web UI and in-harness edits
+                win. Project files, `-c` flags and omnigent's session `model` can also beat them.${
+                  lib.optionalString
+                    (lib.elem family [
+                      "opencode"
+                      "hermes"
+                    ])
+                    " A session leaves out the keys it owns (hooks, MCP servers, permissions${
+                       lib.optionalString (family == "hermes") ", messaging gateways"
+                     })."
+                }
+                No secrets: the Nix store is world-readable, so keys, tokens and every `env`/`headers`
+                value are refused at eval.${
+                  lib.optionalString (
+                    family == "qwen"
+                  ) " Lists at qwen's concat/union merge paths are refused too: users could never remove them."
+                }
+              ''
+            else
+              "Nix defaults unavailable for ${family}; set it in the web UI. Any value fails eval.";
+        };
+      }
+      // lib.optionalAttrs (family == "hermes") {
+        localProvider = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Route bundled hermes to omnigent's detected local provider (Ollama, vLLM, LM Studio, llama.cpp); set false to use hermes's own provider config.";
+        };
+      }
+    ) harnessAttrs;
     features = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "-?[a-z0-9_]+");
       # Upstream ships these betas off; this is a starting set. Setting the option replaces it.

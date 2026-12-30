@@ -97,6 +97,9 @@
         # Ours, omnigent-ai/omnigent#17533 upstream: Codex on a local provider (Ollama) lists that
         # provider's models, not the OpenAI catalogue (#32).
         ./patches/py/codex-local-models.patch
+        # Ours, future upstream PR: hermes routes to the detected local provider (Ollama, vLLM, LM
+        # Studio, llama.cpp) and lists its models; OMNIGENT_HERMES_LOCAL_PROVIDER=0 opts out (#38).
+        ./patches/py/hermes-local-provider.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -409,6 +412,15 @@
                 "a hermes provider key is refused" = failsWith "providers.x.api_key" {
                   harnesses.hermes.settings.providers.x.api_key = "sk";
                 };
+                "hermes routes to the local provider by default" = !(env ? OMNIGENT_HERMES_LOCAL_PROVIDER);
+                "hermes localProvider = false opts out" =
+                  (eval {
+                    harnesses.hermes.localProvider = false;
+                    service = {
+                      enable = true;
+                      users = [ "alice" ];
+                    };
+                  }).systemd.user.services.omnigent.environment.OMNIGENT_HERMES_LOCAL_PROVIDER == "0";
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
             in
@@ -632,6 +644,42 @@
             assert [r["id"] for r in asyncio.run(a.codex_launch_catalog(launch=launch))] == ["gpt-x"]
             import omnigent.runner.native_controls as nc
             assert "local_codex_model_options" in inspect.getsource(nc)
+            EOF
+            # Ours (#38): hermes routes to the detected local provider (here a server on a vLLM-style
+            # port, not Ollama's) and lists its models; OMNIGENT_HERMES_LOCAL_PROVIDER=0 opts out.
+            # The listener owner check is off: the sandbox's uids have no passwd entries.
+            mkdir hermes-local
+            HOME=$PWD/hermes-local OMNIGENT_CONFIG_HOME=$PWD/hermes-local OMNIGENT_OLLAMA_LISTENER_CHECK=off ${venv}/bin/python -W ignore - <<'EOF'
+            import json, os, threading
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            from pathlib import Path
+            class Models(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200 if self.path == "/v1/models" else 404); self.end_headers()
+                    self.wfile.write(json.dumps({"data": [{"id": "local-a"}, {"id": "org/local-b"}]}).encode())
+                def log_message(self, *a): pass
+            srv = HTTPServer(("127.0.0.1", 0), Models)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            from omnigent.onboarding import ambient
+            ambient._LOCAL_SERVERS = (("vllm", srv.server_port),)
+            from omnigent.harnesses.hermes_native import models as m
+            from omnigent.harnesses.hermes_native.bridge import write_policy_hook_config
+            rows = m.hermes_native_model_options()
+            assert [(r["id"], r.get("default")) for r in rows] == [("custom/local-a", True), ("custom/org/local-b", None)], rows
+            # The pick reaches hermes as --provider custom, served from the session's model.base_url.
+            assert m.hermes_launch_args([], model_override=rows[1]["id"]) == ["--provider", "custom", "--model", "org/local-b"]
+            assert m.hermes_launch_args(["--model", "mine"], model_override=rows[1]["id"]) == ["--model", "mine"]
+            home = write_policy_hook_config(Path("b-on").absolute(), "http://s", "sid")
+            model = json.loads((home / "config.yaml").read_text())["model"]
+            url = f"http://127.0.0.1:{srv.server_port}/v1"
+            assert model == {"provider": "custom", "base_url": url, "api_key": "ollama", "default": "local-a"}, model
+            # Off: hermes keeps its own config and its snapshot path.
+            os.environ["OMNIGENT_HERMES_LOCAL_PROVIDER"] = "0"
+            home = write_policy_hook_config(Path("b-off").absolute(), "http://s", "sid")
+            assert "model" not in json.loads((home / "config.yaml").read_text())
+            snapshots = []
+            m._hermes_snapshot = lambda home: snapshots.append(home)
+            assert m.hermes_native_model_options() == [] and snapshots
             EOF
             # Harness defaults (ours): a defaults file sits under the user file in the real session
             # builders. User key wins, Nix-only key present, lists replaced.

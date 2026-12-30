@@ -1,0 +1,281 @@
+Ours, not upstream yet: hermes routes to omnigent's local provider (Ollama, or a vLLM, LM Studio or
+llama.cpp server now detected on its default port) unless OMNIGENT_HERMES_LOCAL_PROVIDER=0. The
+per-session config.yaml gets `model: {provider: custom, base_url, default}`, and the picker lists
+that provider's models through codex-local-models' lister. Unreachable lists nothing (#38).
+
+--- a/omnigent/harnesses/hermes_native/bridge.py
++++ b/omnigent/harnesses/hermes_native/bridge.py
+@@ -379,6 +379,12 @@
+     # Merge user config so model/provider/auth settings carry over.
+     user_cfg = _load_user_hermes_config()
+     config: _ConfigObject = {**user_cfg}
++    # Ours: route to omnigent's local provider unless OMNIGENT_HERMES_LOCAL_PROVIDER=0.
++    from omnigent.harnesses.hermes_native.models import hermes_local_model_block
++
++    local_model = hermes_local_model_block()
++    if local_model is not None:
++        config["model"] = local_model
+ 
+     config["hooks_auto_accept"] = True
+     existing_hooks = config.get("hooks")
+--- a/omnigent/harnesses/hermes_native/models.py
++++ b/omnigent/harnesses/hermes_native/models.py
+@@ -10,11 +10,16 @@
+ Ours: with no cached catalog, Hermes' own in-repo snapshot for the provider it
+ resolves (config, env keys, ``auth.json``) fills in, read offline with Hermes'
+ interpreter. No resolvable provider lists nothing.
++
++Ours: with omnigent's local provider detected (Ollama, vLLM, LM Studio, llama.cpp) and
++``OMNIGENT_HERMES_LOCAL_PROVIDER`` not ``0``, sessions route there and the list is its models.
+ """
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import json
++import logging
+ import os
+ import re
+ import shutil
+@@ -25,6 +30,69 @@
+ import yaml
+ 
+ _MAX_CATALOG_MODELS = 400
++_logger = logging.getLogger(__name__)
++LOCAL_PROVIDER_ENV = "OMNIGENT_HERMES_LOCAL_PROVIDER"
++
++
++def hermes_local_provider() -> Any:
++    """Ours: the ``local`` provider's openai family hermes routes to, or None (off, or none)."""
++    if os.environ.get(LOCAL_PROVIDER_ENV) == "0":
++        return None
++    from omnigent.inference_config import load_runtime_inference_config
++    from omnigent.onboarding.detected import effective_config_with_detected
++    from omnigent.onboarding.provider_config import (
++        LOCAL_KIND,
++        OPENAI_FAMILY,
++        default_provider_for_harness,
++        load_config,
++        load_providers,
++    )
++
++    try:
++        config = effective_config_with_detected(load_runtime_inference_config(load_config()))
++        default = default_provider_for_harness(config, "codex")
++        for entry in [default, *load_providers(config).values()]:
++            if entry is not None and entry.kind == LOCAL_KIND:
++                family = entry.family(OPENAI_FAMILY)
++                if family is not None and family.base_url:
++                    return family
++    except Exception:  # noqa: BLE001 - a broken provider config keeps hermes on its own config
++        _logger.warning("hermes local provider resolution failed", exc_info=True)
++    return None
++
++
++def _local_model_options(family: Any) -> list[dict[str, object]]:
++    """Ours: the local provider's models as ``custom/<id>``; unreachable lists nothing."""
++    from concurrent.futures import ThreadPoolExecutor
++
++    from omnigent.harnesses.codex_native.app_server import (
++        NativeCodexLaunch,
++        local_codex_model_options,
++    )
++
++    launch = NativeCodexLaunch(
++        config_overrides=[], model=family.default_model, profile=None, local_base_url=family.base_url
++    )
++    with ThreadPoolExecutor(1) as pool:  # a caller may already run an event loop
++        rows = pool.submit(asyncio.run, local_codex_model_options(launch)).result() or []
++    return [
++        {"id": f"custom/{r['id']}", "model": f"custom/{r['id']}", "displayName": r["id"]}
++        | ({"default": True} if r.get("isDefault") else {})
++        for r in rows
++    ]
++
++
++def hermes_local_model_block() -> dict[str, str] | None:
++    """Ours: the per-session ``model:`` block that routes hermes to the local provider."""
++    family = hermes_local_provider()
++    if family is None:
++        return None
++    default = family.default_model or next(
++        (str(r["displayName"]) for r in _local_model_options(family) if r.get("default")), None
++    )
++    # Hermes trusts model.base_url under provider custom; keyless servers ignore the key.
++    block = {"provider": "custom", "base_url": family.base_url, "api_key": family.api_key or "no-key-required"}
++    return block | {"default": default} if default else block
+ 
+ 
+ def hermes_home_path(hermes_home: Path | None = None) -> Path:
+@@ -106,6 +174,9 @@
+     the models ``hermes model`` itself would offer, else Hermes' snapshot for
+     its resolved provider. No provider yields an empty list.
+     """
++    local = hermes_local_provider()
++    if local is not None:
++        return _local_model_options(local)
+     home = hermes_home_path(hermes_home)
+     config = _load_yaml(home / "config.yaml")
+ 
+@@ -204,6 +275,7 @@
+ 
+ __all__: list[str] = [
+     "hermes_home_path",
++    "hermes_local_model_block",
+     "hermes_launch_args",
+     "hermes_native_model_options",
+ ]
+--- a/omnigent/onboarding/ambient.py
++++ b/omnigent/onboarding/ambient.py
+@@ -75,6 +75,10 @@
+ # when nothing is listening.
+ _OLLAMA_PROBE_TIMEOUT = 0.25
+ 
++# Ours: other local OpenAI-compatible servers on their default ports, probed after Ollama with
++# the same owner check, then adopted only when GET /v1/models answers with a model list.
++_LOCAL_SERVERS: tuple[tuple[str, int], ...] = (("vllm", 8000), ("lmstudio", 1234), ("llamacpp", 8080))
++
+ _logger = logging.getLogger(__name__)
+ 
+ # An unprivileged port on a shared
+@@ -1083,7 +1087,7 @@
+     return frozenset({overflow_uid})
+ 
+ 
+-def _ollama_listener_owner() -> ListenerOwner:
++def _ollama_listener_owner(port: int = _OLLAMA_PORT) -> ListenerOwner:
+     """Classify who owns the listeners that ``127.0.0.1:11434`` reaches.
+ 
+     :returns: ``"foreign"`` when any visible listener belongs to another
+@@ -1092,7 +1096,7 @@
+         to a trusted account. ``"unknown"`` otherwise: no listing, an
+         overflow uid from an unmapped account, or a non-root ``lsof`` run.
+     """
+-    uids = _listener_uids(_OLLAMA_PORT)
++    uids = _listener_uids(port)
+     if not uids:
+         return "unknown"
+     trusted = _trusted_listener_uids()
+@@ -1125,20 +1129,20 @@
+ # is gone. A trusted verdict is re-read on every pass, because a cached trusted
+ # verdict would let a listener that takes over the port inherit the user's trust.
+ _FOREIGN_VERDICT_TTL_S = 60.0
+-_foreign_listener_seen_at: float | None = None
++_foreign_listener_seen_at: dict[int, float] = {}
+ 
+ 
+-def _ollama_connects() -> bool:
++def _ollama_connects(port: int = _OLLAMA_PORT) -> bool:
+     """Return whether something accepts a TCP connection on ``127.0.0.1:11434``."""
+     try:
+-        with socket.create_connection((_OLLAMA_HOST, _OLLAMA_PORT), timeout=_OLLAMA_PROBE_TIMEOUT):
++        with socket.create_connection((_OLLAMA_HOST, port), timeout=_OLLAMA_PROBE_TIMEOUT):
+             pass
+     except OSError:
+         return False
+     return True
+ 
+ 
+-def _ollama_owner_for_adoption() -> ListenerOwner:
++def _ollama_owner_for_adoption(port: int = _OLLAMA_PORT) -> ListenerOwner:
+     """Return the owner verdict that decides whether the connectable listener is adopted.
+ 
+     A listing that can't cover every account (a non-root ``lsof`` run, Windows)
+@@ -1146,23 +1150,20 @@
+     sockets, so it can't reach ``foreign`` either. The lookup is skipped rather
+     than spending an ``lsof`` call (up to ``_LSOF_TIMEOUT``) on ``unknown``.
+     """
+-    global _foreign_listener_seen_at
+     now = time.monotonic()
+-    if (
+-        _foreign_listener_seen_at is not None
+-        and now - _foreign_listener_seen_at < _FOREIGN_VERDICT_TTL_S
+-    ):
++    seen_at = _foreign_listener_seen_at.pop(port, None)
++    if seen_at is not None and now - seen_at < _FOREIGN_VERDICT_TTL_S:
++        _foreign_listener_seen_at[port] = seen_at
+         return "foreign"
+-    _foreign_listener_seen_at = None
+     if not _listing_shows_all_accounts():
+         return "unknown"
+-    owner = _ollama_listener_owner()
++    owner = _ollama_listener_owner(port)
+     if owner == "foreign":
+-        _foreign_listener_seen_at = now
++        _foreign_listener_seen_at[port] = now
+     return owner
+ 
+ 
+-def _ollama_reachable() -> bool:
++def _ollama_reachable(port: int = _OLLAMA_PORT) -> bool:
+     """Return whether the user's own local Ollama server accepts connections.
+ 
+     Performs a single short-timeout connect to ``127.0.0.1:11434``, then
+@@ -1175,19 +1176,19 @@
+         the listener passes the owner check, ``False`` on refusal, timeout,
+         any socket error, or a listener the owner check does not accept.
+     """
+-    if not _ollama_connects():
++    if not _ollama_connects(port):
+         return False
+     mode = _ollama_listener_check_mode()
+     if mode == _LISTENER_CHECK_OFF:
+         return True
+-    owner = _ollama_owner_for_adoption()
++    owner = _ollama_owner_for_adoption(port)
+     if owner == "trusted":
+         return True
+     if owner == "foreign":
+         _logger.warning(
+             "Not using the server on 127.0.0.1:%d as Ollama: its listener belongs to another"
+             " account; if it is yours, set %s=foreign",
+-            _OLLAMA_PORT,
++            port,
+             OLLAMA_LISTENER_CHECK_ENV,
+         )
+         return False
+@@ -1195,7 +1196,7 @@
+     _logger.info(
+         "Ollama listener owner could not be verified on 127.0.0.1:%d"
+         " (platform=%s, mode=%s, adopted=%s)%s",
+-        _OLLAMA_PORT,
++        port,
+         sys.platform,
+         mode,
+         adopted,
+@@ -1204,6 +1205,19 @@
+     return adopted
+ 
+ 
++def _serves_openai_models(port: int) -> bool:
++    """Ours: whether ``127.0.0.1:<port>`` answers ``GET /v1/models`` with a model list."""
++    import json
++    import urllib.request
++
++    url = f"http://{_OLLAMA_HOST}:{port}/v1/models"
++    try:
++        with urllib.request.urlopen(url, timeout=1) as response:  # noqa: S310 - loopback probe
++            return isinstance(json.load(response).get("data"), list)
++    except Exception:  # noqa: BLE001 - anything else on the port is not a model server
++        return False
++
++
+ # One-shot prewarmed detection result, produced by
+ # :func:`prewarm_detect_providers` and consumed by the next
+ # :func:`detect_providers` call. Guarded by ``_prewarm_lock``.
+@@ -1402,5 +1416,15 @@
+                 source=_OLLAMA_URL,
+             )
+         )
++    for name, port in _LOCAL_SERVERS:
++        if _ollama_reachable(port) and _serves_openai_models(port):
++            detected.append(
++                DetectedProvider(
++                    name=name,
++                    kind=LOCAL_KIND,
++                    family=OPENAI_FAMILY,
++                    source=f"http://{_OLLAMA_HOST}:{port}",
++                )
++            )
+ 
+     return detected
