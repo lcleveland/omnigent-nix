@@ -1,0 +1,408 @@
+Ours, future upstream PR: harness settings editor (UI). Each harness page edits its raw user-level
+settings files over GET/PUT /v1/hosts/{id}/harnesses/{harness}/settings: file tabs, the Nix layer
+or why there is none, redacted secrets, 409 reload, 422 line, 428 command confirm (omnigent-nix #38).
+
+diff --git a/web/src/hooks/useHosts.ts b/web/src/hooks/useHosts.ts
+--- a/web/src/hooks/useHosts.ts
++++ b/web/src/hooks/useHosts.ts
+@@ -717,3 +717,76 @@
+     staleTime: 30_000,
+   });
+ }
++
++/** One user-level settings file a host reports for a harness; secrets read as `<redacted>`. */
++export interface HarnessSettingsFile {
++  id: string;
++  name: string;
++  format: string;
++  project_hint: string | null;
++  /** Why the file can't be edited here; the other fields are absent when set. */
++  unavailable: string | null;
++  exists?: boolean;
++  hash?: string;
++  /** Null when the file on disk doesn't parse; `error` says why. */
++  text?: string | null;
++  error?: string;
++  overrides?: string[];
++  nix?: { text: string | null; unavailable: string | null };
++}
++
++function harnessSettingsPath(hostId: string, harness: string): string {
++  return `/v1/hosts/${encodeURIComponent(hostId)}/harnesses/${encodeURIComponent(harness)}/settings`;
++}
++
++export function useHarnessSettings(hostId: string, harness: string) {
++  return useQuery({
++    queryKey: ["harness-settings", hostId, harness],
++    queryFn: async (): Promise<HarnessSettingsFile[]> => {
++      const res = await authenticatedFetch(harnessSettingsPath(hostId, harness));
++      if (!res.ok) throw new ApiError("Couldn't load settings files", res.status, null);
++      return ((await res.json()) as { files: HarnessSettingsFile[] }).files;
++    },
++    retry: false,
++    staleTime: 30_000,
++  });
++}
++
++/**
++ * Save one settings file. A refusal rejects with an ApiError whose
++ * `responseDetails` is the route's detail: `{error, line?, path?, commands?}`.
++ */
++export function useSaveHarnessSettings(hostId: string, harness: string) {
++  const queryClient = useQueryClient();
++  return useMutation({
++    mutationFn: async (v: {
++      fileId: string;
++      text: string;
++      baseHash: string;
++      confirmed: boolean;
++    }): Promise<HarnessSettingsFile> => {
++      const res = await authenticatedFetch(
++        `${harnessSettingsPath(hostId, harness)}/${encodeURIComponent(v.fileId)}`,
++        {
++          method: "PUT",
++          headers: { "Content-Type": "application/json" },
++          body: JSON.stringify({ text: v.text, base_hash: v.baseHash, confirmed: v.confirmed }),
++        },
++      );
++      if (!res.ok) {
++        // The route raises HTTPException(status, {error, ...}), so FastAPI nests it under `detail`.
++        const { detail } = (await res.json().catch(() => ({}))) as { detail?: unknown };
++        const d = detail && typeof detail === "object" ? (detail as Record<string, unknown>) : null;
++        const message =
++          typeof d?.error === "string" ? d.error : typeof detail === "string" ? detail : null;
++        throw new ApiError(message ?? `${res.status} ${res.statusText}`, res.status, null, null, d);
++      }
++      return (await res.json()) as HarnessSettingsFile;
++    },
++    onSuccess: (file) =>
++      queryClient.setQueryData<HarnessSettingsFile[]>(
++        ["harness-settings", hostId, harness],
++        (files) => files?.map((f) => (f.id === file.id ? file : f)),
++      ),
++  });
++}
+diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pages/settings/HarnessSettingsEditor.test.tsx
+--- a/web/src/pages/settings/HarnessSettingsEditor.test.tsx
++++ b/web/src/pages/settings/HarnessSettingsEditor.test.tsx
+@@ -0,0 +1,64 @@
++// The 428 flow: a save that adds a command asks first, then resends with confirmed: true.
++
++import { fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
++import { expect, it, vi } from "vitest";
++import type { Host } from "@/hooks/useHosts";
++import { HarnessSettingsEditor } from "./HarnessSettingsEditor";
++
++const fetchMock = vi.fn();
++vi.mock("@/lib/identity", async (importOriginal) => ({
++  ...(await importOriginal<object>()),
++  authenticatedFetch: (...args: unknown[]) => fetchMock(...args),
++}));
++vi.mock("@/shell/monacoSetup", () => ({}));
++vi.mock("@monaco-editor/react", () => ({
++  Editor: (props: { value: string; onChange: (v: string) => void }) => (
++    <textarea
++      aria-label="editor"
++      value={props.value}
++      onChange={(e) => props.onChange(e.target.value)}
++    />
++  ),
++}));
++
++const json = (body: unknown, status = 200) =>
++  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
++
++const FILE = {
++  id: "config",
++  name: "config.toml",
++  format: "toml",
++  project_hint: null,
++  unavailable: null,
++  exists: true,
++  hash: "h1",
++  text: 'model = "a"\n',
++  overrides: [],
++  nix: { text: null, unavailable: "Nix defaults unavailable for genie; set it in the web UI" },
++};
++
++it("confirms new commands, then resends with confirmed", async () => {
++  const command = { path: "notify", value: "rm -rf /" };
++  fetchMock
++    .mockResolvedValueOnce(json({ harness: "genie", files: [FILE] }))
++    .mockResolvedValueOnce(json({ detail: { error: "confirm", commands: [command] } }, 428))
++    .mockResolvedValueOnce(json({ ...FILE, hash: "h2", text: 'notify = "rm -rf /"\n' }));
++  render(
++    <QueryClientProvider client={new QueryClient()}>
++      <HarnessSettingsEditor host={{ host_id: "h", name: "box" } as Host} harness="genie" />
++    </QueryClientProvider>,
++  );
++  expect(await screen.findByText(/Nix defaults unavailable for genie/)).toBeTruthy();
++  fireEvent.change(await screen.findByLabelText("editor"), {
++    target: { value: 'notify = "rm -rf /"\n' },
++  });
++  fireEvent.click(screen.getByRole("button", { name: "Save" }));
++  expect(await screen.findByText("rm -rf /")).toBeTruthy();
++  fireEvent.click(screen.getByRole("button", { name: "Save and allow" }));
++  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
++  const bodies = fetchMock.mock.calls.slice(1).map((c) => JSON.parse(c[1].body));
++  expect(bodies.map((b) => b.confirmed)).toEqual([false, true]);
++  expect(bodies[1]).toMatchObject({ text: 'notify = "rm -rf /"\n', base_hash: "h1" });
++  await waitFor(() => expect(screen.queryByText("Save and allow")).toBeNull());
++});
+diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/settings/HarnessSettingsEditor.tsx
+--- a/web/src/pages/settings/HarnessSettingsEditor.tsx
++++ b/web/src/pages/settings/HarnessSettingsEditor.tsx
+@@ -0,0 +1,183 @@
++import { lazy, Suspense, useState } from "react";
++import { useResolvedThemeMode } from "@/components/theme/useResolvedThemeMode";
++import { Button } from "@/components/ui/button";
++import {
++  Dialog,
++  DialogContent,
++  DialogDescription,
++  DialogFooter,
++  DialogHeader,
++  DialogTitle,
++} from "@/components/ui/dialog";
++import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
++import { type Host, useHarnessSettings, useSaveHarnessSettings } from "@/hooks/useHosts";
++import { ApiError } from "@/lib/sessionsApi";
++
++// Loaded on first render so Monaco stays out of the settings bundle; monacoSetup points it at the bundled copy.
++const Editor = lazy(() =>
++  import("@/shell/monacoSetup")
++    .then(() => import("@monaco-editor/react"))
++    .then((m) => ({ default: m.Editor })),
++);
++
++type Command = { path: string; value: string };
++
++/** The harness's raw user-level settings files, editable in place (omnigent-nix #42). */
++export function HarnessSettingsEditor({
++  host,
++  harness,
++  title = "Settings files",
++}: {
++  host: Host;
++  harness: string;
++  title?: string;
++}) {
++  const { data, error, isPending, refetch } = useHarnessSettings(host.host_id, harness);
++  const save = useSaveHarnessSettings(host.host_id, harness);
++  const [selected, setSelected] = useState<string>();
++  const [drafts, setDrafts] = useState<Record<string, string>>({});
++  const [confirm, setConfirm] = useState<Command[] | null>(null);
++  const dark = useResolvedThemeMode() === "dark";
++  // 404: this harness has no editable settings (or the server predates the route).
++  if (error instanceof ApiError && error.status === 404) return null;
++  if (isPending) return <p className="text-ui text-muted-foreground">Loading settings files…</p>;
++  if (error || !data || data.length === 0) {
++    return (
++      <p className="text-ui text-muted-foreground">
++        {error instanceof ApiError && error.status === 501
++          ? `Update ${host.name} to edit settings files.`
++          : `Couldn't load settings files from ${host.name}.`}
++      </p>
++    );
++  }
++  const file = data.find((f) => f.id === selected) ?? data[0];
++  const text = drafts[file.id] ?? file.text ?? "";
++  const failure = save.error instanceof ApiError && save.error.status !== 428 ? save.error : null;
++  const submit = (confirmed: boolean) =>
++    save.mutate(
++      { fileId: file.id, text, baseHash: file.hash ?? "", confirmed },
++      {
++        onSuccess: () => {
++          setConfirm(null);
++          setDrafts(({ [file.id]: _saved, ...rest }) => rest);
++        },
++        onError: (err) => {
++          if (err instanceof ApiError && err.status === 428)
++            setConfirm((err.responseDetails?.commands as Command[] | undefined) ?? []);
++        },
++      },
++    );
++  const reload = () => {
++    setDrafts({});
++    save.reset();
++    void refetch();
++  };
++  const nixReason = file.nix?.unavailable ?? "";
++  return (
++    <section className="flex flex-col gap-4">
++      <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{title}</h2>
++      <Tabs
++        value={file.id}
++        onValueChange={(id) => {
++          setSelected(id);
++          save.reset();
++        }}
++      >
++        <TabsList>
++          {data.map((f) => (
++            <TabsTrigger key={f.id} value={f.id}>
++              {f.name}
++            </TabsTrigger>
++          ))}
++        </TabsList>
++      </Tabs>
++      {file.unavailable ? (
++        <p className="text-ui text-muted-foreground">{file.unavailable}</p>
++      ) : (
++        <>
++          {file.nix &&
++            (file.nix.text !== null ? (
++              <details className="text-xs text-muted-foreground">
++                <summary>Nix layer (read-only), under this file</summary>
++                <pre className="mt-2 rounded-xl border border-border p-3 whitespace-pre-wrap">
++                  {file.nix.text}
++                </pre>
++              </details>
++            ) : (
++              <p className="text-xs text-muted-foreground">
++                {nixReason.startsWith("Nix defaults unavailable")
++                  ? nixReason
++                  : `Nix defaults unavailable: ${nixReason}`}
++              </p>
++            ))}
++          {file.overrides && file.overrides.length > 0 && (
++            <p className="text-xs text-muted-foreground">
++              This file overrides the Nix layer at <code>{file.overrides.join(", ")}</code>.
++            </p>
++          )}
++          {file.project_hint && (
++            <p className="text-xs text-muted-foreground">
++              A project file may override this: {file.project_hint}.
++            </p>
++          )}
++          <p className="text-xs text-muted-foreground">
++            Secrets show as <code>&lt;redacted&gt;</code>; leave it in place to keep the stored
++            value.
++          </p>
++          {file.error && <p className="text-ui text-destructive">{file.error}</p>}
++          <div className="overflow-hidden rounded-xl border border-border">
++            <Suspense fallback={<p className="p-3 text-ui text-muted-foreground">Loading editor…</p>}>
++              {/* shortcut: no syntax highlighting (plaintext); load the Shiki grammar via ensureLanguage if wanted. */}
++              <Editor
++                height="20rem"
++                path={`${harness}/${file.id}`}
++                value={text}
++                theme={dark ? "vs-dark" : "light"}
++                options={{ minimap: { enabled: false }, wordWrap: "on" }}
++                onChange={(value) => setDrafts((d) => ({ ...d, [file.id]: value ?? "" }))}
++              />
++            </Suspense>
++          </div>
++          {failure && (
++            <p role="alert" className="text-ui text-destructive">
++              {failure.status === 409 ? "Changed on disk — reload" : failure.message}
++            </p>
++          )}
++          <div className="flex gap-2">
++            <Button onClick={() => submit(false)} disabled={save.isPending}>
++              Save
++            </Button>
++            <Button variant="outline" onClick={reload}>
++              Reload
++            </Button>
++          </div>
++        </>
++      )}
++      <Dialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
++        <DialogContent>
++          <DialogHeader>
++            <DialogTitle>Allow these commands?</DialogTitle>
++            <DialogDescription>
++              {file.name} would run these new or changed commands on {host.name}.
++            </DialogDescription>
++          </DialogHeader>
++          <ul className="flex flex-col gap-2 text-ui">
++            {confirm?.map((c) => (
++              <li key={c.path}>
++                <code>{c.path}</code>: <code className="break-all">{c.value}</code>
++              </li>
++            ))}
++          </ul>
++          <DialogFooter>
++            <Button variant="outline" onClick={() => setConfirm(null)}>
++              Cancel
++            </Button>
++            <Button onClick={() => submit(true)} disabled={save.isPending}>
++              Save and allow
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
++    </section>
++  );
++}
+diff --git a/web/src/pages/settings/SettingsHarnessesSection.tsx b/web/src/pages/settings/SettingsHarnessesSection.tsx
+--- a/web/src/pages/settings/SettingsHarnessesSection.tsx
++++ b/web/src/pages/settings/SettingsHarnessesSection.tsx
+@@ -47,6 +47,7 @@
+ import { harnessAccountKey } from "@/lib/nativeHarnessModes";
+ import { BackButton, HarnessCatalog } from "./HarnessCatalog";
+ import { HarnessFixDialog } from "./HarnessFixDialog";
++import { HarnessSettingsEditor } from "./HarnessSettingsEditor";
+ import {
+   applyHarnessFixResult,
+   harnessFixMode,
+@@ -96,6 +97,14 @@
+     description: HARNESS_DESCRIPTIONS[spec.harness] ?? "",
+   }));
+ 
++// Harnesses the host can edit settings for but that have no page here; genie's model is set in its config.toml (omnigent-nix #47).
++const EXTRA_SETTINGS_HARNESSES = [
++  ["genie", "Genie"],
++  ["grok", "Grok"],
++  ["jcode", "jcode"],
++  ["copilot", "Copilot"],
++] as const;
++
+ function hostHarnessKey(hostId: string, harness: string): string {
+   return `${hostId}:${harness}`;
+ }
+@@ -318,6 +327,18 @@
+               />
+             ))}
+           </div>
++          {selectedHost && (
++            <div className="mt-6 flex flex-col gap-6">
++              {EXTRA_SETTINGS_HARNESSES.map(([id, name]) => (
++                <HarnessSettingsEditor
++                  key={id}
++                  host={selectedHost}
++                  harness={id}
++                  title={`${name} settings`}
++                />
++              ))}
++            </div>
++          )}
+         </>
+       )}
+       {fixTarget?.opener === "setUp" && (
+@@ -882,6 +903,7 @@
+       )}
+       {credentialCard}
+       <StartupSettings host={host} harness={entry.harness} />
++      <HarnessSettingsEditor host={host} harness={entry.harness} />
+     </div>
+   ) : null;
+   // The host inventory only covers these families' MCP servers, skills, and plugins.
+@@ -919,6 +941,7 @@
+               />
+             )}
+             {credentialCard}
++            <HarnessSettingsEditor host={host} harness={entry.harness} />
+           </>
+         ) : canFix ? (
+           <>
+@@ -934,6 +957,7 @@
+             )}
+             {credentialCard}
+             <StartupSettings host={host} harness={entry.harness} />
++            <HarnessSettingsEditor host={host} harness={entry.harness} />
+           </>
+         ) : (
+           <p className="text-ui text-muted-foreground">

@@ -465,6 +465,9 @@
             # Also covers files web-ui.py doesn't touch (it only rewrites *.js).
             if grep -rlF 'omni setup' $ui; then echo "web UI still mentions omni setup"; exit 1; fi
             grep -rqF 'programs.omnigent.harnesses.<family>.enable' $ui
+            # Ours (#42): the raw settings editor ships in the bundle.
+            grep -rqF 'Nix defaults unavailable' $ui
+            grep -rqE '/harnesses/.\{[^}]*\}/settings' $ui
             # Installers are gone in every process (the daemon never runs cli-shim.py).
             ${venv}/bin/python -c '
             from omnigent.onboarding import harness_install as h, extra_install as e

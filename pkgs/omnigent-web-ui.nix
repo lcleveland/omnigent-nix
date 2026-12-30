@@ -28,6 +28,7 @@ stdenvNoCC.mkDerivation (f: {
     ../patches/web/kiro-launch-models.patch
     ../patches/web/config-launch-models.patch
     ../patches/web/copilot-session-models.patch
+    ../patches/web/harness-settings-editor.patch
   ];
   pnpmWorkspaces = [ "web" ];
   pnpmDeps = fetchPnpmDeps {
@@ -52,6 +53,14 @@ stdenvNoCC.mkDerivation (f: {
     grep -qx 'version = "${f.version}"' pyproject.toml || { echo "src is not omnigent ${f.version}: update its hash"; exit 1; }
     pnpm --filter web run build
     runHook postBuild
+  '';
+  # vite build skips type-checking; the vitest file is ours (the 428 confirm flow).
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    NODE_OPTIONS=--max-old-space-size=8192 pnpm --filter web exec tsc -b
+    pnpm --filter web exec vitest run src/pages/settings/HarnessSettingsEditor.test.tsx
+    runHook postCheck
   '';
   # Vite's outDir is ../omnigent/server/static/web-ui (web/vite.config.ts).
   installPhase = ''
