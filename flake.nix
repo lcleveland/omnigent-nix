@@ -100,6 +100,9 @@
         # Ours, future upstream PR: hermes routes to the detected local provider (Ollama, vLLM, LM
         # Studio, llama.cpp) and lists its models; OMNIGENT_HERMES_LOCAL_PROVIDER=0 opts out (#38).
         ./patches/py/hermes-local-provider.patch
+        # Ours, future upstream PR: sessions answer hermes's unanswered shared-metrics offer with its
+        # default, so the first-run picker no longer blocks the session terminal.
+        ./patches/py/hermes-session-consent.patch
         # Ours, future upstream PR: the local provider kind and ports come from env, and pi, opencode,
         # goose, qwen, kimi and copilot run on it when they have no credential of their own (#38).
         ./patches/py/local-provider-detect.patch
@@ -815,6 +818,11 @@
             h = json.loads((write_policy_hook_config(Path("hb"), "http://s", "sid") / "config.yaml").read_text())
             assert h["display"] == {"foo": 1} and "telegram" not in h and h["terminal"] == {"shell": "zsh"}, h
             assert h["hooks"]["pre_tool_call"][0]["command"] != "mine" and h["hooks"]["post_tool_call"] == [{"command": "mine"}], h
+            # An unanswered shared-metrics offer gets the hermes default; an opt-in is kept.
+            assert h["telemetry"] == {"shared_metrics": {"enabled": False, "send": False, "offer_version": 2}}, h
+            (Path.home() / ".hermes/config.yaml").write_text("telemetry: {shared_metrics: {enabled: true, send: true}}\n")
+            h = json.loads((write_policy_hook_config(Path("hc"), "http://s", "sid") / "config.yaml").read_text())
+            assert h["telemetry"] == {"shared_metrics": {"enabled": True, "send": True}}, h
             from omnigent.harnesses.opencode_native.provider import build_opencode_config, maybe_merge_user_provider_config
             Path("user/opencode/opencode.json").write_text(json.dumps({"foo": 1, "policies": ["u"], "permission": "allow", "mcp": {"x": {}}}))
             cfg = build_opencode_config(model="a/x", gateway=None, mcp_servers={}, plugin_paths=[], instructions=None)
