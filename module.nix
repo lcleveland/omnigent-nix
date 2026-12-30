@@ -2,6 +2,7 @@
 # systemd user service. Without the service, `omni` spawns its own host daemon and local server.
 {
   config,
+  options,
   lib,
   pkgs,
   ...
@@ -78,9 +79,38 @@ let
     OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
   };
   sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
-  enabledHarnesses = map (f: if f == "opencode" then opencode else h.${f}.package) (
-    lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs)
-  );
+  # What the rest of the config installs, so a harness the user already has isn't added again.
+  # shortcut: matches meta.mainProgram only; wrappers without meta and installs outside this config
+  # (nix profile, standalone home-manager) aren't seen, detect by bin/ if users hit that.
+  # Another module whose systemPackages mkIf reads config.environment.systemPackages would now recurse.
+  installedElsewhere =
+    lib.concatMap (d: d.value) (
+      lib.filter (
+        d: d.file != toString ./module.nix
+      ) options.environment.systemPackages.definitionsWithLocations
+    )
+    ++ lib.concatMap (u: u.packages) (lib.attrValues config.users.users)
+    ++ lib.concatMap (u: u.home.packages) (lib.attrValues (config.home-manager.users or { }));
+  providedBy =
+    p:
+    lib.findFirst (
+      o: (o.meta.mainProgram or null) != null && o.meta.mainProgram == (p.meta.mainProgram or null)
+    ) null installedElsewhere;
+  harnessList = map (
+    f:
+    let
+      mine = h.${f}.package;
+    in
+    {
+      inherit f;
+      pkg = if f == "opencode" then opencode else mine;
+      theirs = providedBy mine;
+    }
+  ) (lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs));
+  skipped = lib.filter (x: x.theirs != null) harnessList;
+  # Same length whatever is detected: a filter here would make systemPackages depend on itself.
+  harnessSlots = map (x: if x.theirs != null then pkgs.emptyDirectory else x.pkg) harnessList;
+  installedHarnesses = map (x: x.pkg) (lib.filter (x: x.theirs == null) harnessList);
 in
 {
   options.programs.omnigent = {
@@ -148,7 +178,12 @@ in
       }
     ];
 
-    environment.systemPackages = [ finalPackage ] ++ enabledHarnesses;
+    environment.systemPackages = [ finalPackage ] ++ harnessSlots;
+    warnings = map (
+      x:
+      "programs.omnigent.harnesses.${x.f}: using ${lib.getName x.theirs} from elsewhere in your config instead of installing it again"
+      + lib.optionalString (x.f == "opencode") " (omnigent's opencode TMPDIR fix doesn't apply to it)"
+    ) skipped;
     # Every login gets the same flags (PAM).
     environment.sessionVariables = env;
 
@@ -174,7 +209,7 @@ in
       ];
       environment = sessionEnv;
       # A switch that adds, drops or bumps a harness restarts the service, so it sees the change.
-      restartTriggers = enabledHarnesses;
+      restartTriggers = installedHarnesses;
       unitConfig.ConditionUser = map (u: "|${u}") cfg.service.users;
       serviceConfig = {
         ExecStart = "${finalPackage}/bin/omni host-service-entry --local";
