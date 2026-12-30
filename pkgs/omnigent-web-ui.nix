@@ -54,12 +54,12 @@ stdenvNoCC.mkDerivation (f: {
     pnpm --filter web run build
     runHook postBuild
   '';
-  # vite build skips type-checking; the vitest file is ours (the 428 confirm flow).
+  # vite build skips type-checking; the vitest files are ours (the 428 confirm flow, where editors render).
   doCheck = true;
   checkPhase = ''
     runHook preCheck
     NODE_OPTIONS=--max-old-space-size=8192 pnpm --filter web exec tsc -b
-    pnpm --filter web exec vitest run src/pages/settings/HarnessSettingsEditor.test.tsx
+    pnpm --filter web exec vitest run src/pages/settings/HarnessSettingsEditor.test.tsx src/pages/settings/HarnessSettingsPlacement.test.tsx
     runHook postCheck
   '';
   # Vite's outDir is ../omnigent/server/static/web-ui (web/vite.config.ts).
