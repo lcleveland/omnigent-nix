@@ -187,10 +187,10 @@ index e66bf49..951f09e 100644
          case HostFrameKind.MCP_SERVERS_RESULT:
 diff --git a/omnigent/host/harness_settings.py b/omnigent/host/harness_settings.py
 new file mode 100644
-index 0000000..367cbd3
+index 0000000..af71f43
 --- /dev/null
 +++ b/omnigent/host/harness_settings.py
-@@ -0,0 +1,999 @@
+@@ -0,0 +1,1002 @@
 +"""Fixed user-level harness settings files: read them redacted, write them safely.
 +
 +Each family's table names its files by id, so the server never sends a path. Secrets are
@@ -231,7 +231,7 @@ index 0000000..367cbd3
 +class File(NamedTuple):
 +    id: str
 +    path: Callable[[], Path]
-+    fmt: str  # json, jsonc, toml, yaml or dotenv
++    fmt: str  # json, json-comments (no trailing commas), jsonc, toml, yaml or dotenv
 +    secrets: tuple[str, ...] = ()
 +    commands: tuple[str, ...] = ()
 +    bang: bool = False  # pi: a secret value starting with "!" also runs as a command
@@ -445,7 +445,7 @@ index 0000000..367cbd3
 +            File(
 +                "settings",
 +                lambda: _home("QWEN_HOME", ".qwen") / "settings.json",
-+                "jsonc",  # qwen reads it through strip-json-comments
++                "json-comments",  # strip-json-comments then JSON.parse: a trailing comma breaks qwen
 +                (
 +                    "security.auth.apiKey",
 +                    "experimental.liveVoice.apiKey",
@@ -630,17 +630,18 @@ index 0000000..367cbd3
 +    ),
 +    "devin": Family(
 +        (
++            # shortcut: devin is closed source, so trailing commas are refused to be safe; allow them if its parser does.
 +            File(
 +                "config",
 +                lambda: _devin() / "config.json",
-+                "jsonc",
++                "json-comments",
 +                ("mcpServers.*.oauthClientSecret", "proxy.url"),
 +                ("hooks.*[].hooks[].command", "read_config_from", *_MCP_COMMANDS),
 +            ),
 +            File(
 +                "mcp",
 +                lambda: _devin() / "mcp_config.json",
-+                "jsonc",
++                "json-comments",
 +                ("mcpServers.*.oauthClientSecret",),
 +                _MCP_COMMANDS,
 +            ),
@@ -821,8 +822,8 @@ index 0000000..367cbd3
 +_JSON_SCALAR = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
 +
 +
-+def _json_spans(text: str, strict: bool) -> list[tuple[KeyPath, int, int, object]]:
-+    """Leaf spans of a JSON or JSONC document (comments and trailing commas allowed in JSONC)."""
++def _json_spans(text: str, strict: bool, commas: bool) -> list[tuple[KeyPath, int, int, object]]:
++    """Leaf spans of a JSON document; comments allowed unless *strict*, trailing commas if *commas*."""
 +    if strict:
 +        try:
 +            json.loads(text)
@@ -881,6 +882,8 @@ index 0000000..367cbd3
 +                i = skip(i)
 +                if text[i : i + 1] == ",":
 +                    i = skip(i + 1)
++                    if text[i : i + 1] == close and not commas:
++                        raise fail(i, "trailing comma")
 +                elif text[i : i + 1] != close:
 +                    raise fail(i, f"',' or '{close}' expected")
 +            return i + 1
@@ -990,7 +993,7 @@ index 0000000..367cbd3
 +    elif fmt == "dotenv":
 +        spans = _dotenv_spans(text)
 +    else:
-+        spans = _json_spans(text, strict=fmt == "json")
++        spans = _json_spans(text, strict=fmt == "json", commas=fmt == "jsonc")
 +    edits: dict[int, tuple[int, str]] = {}
 +
 +    def render() -> str:

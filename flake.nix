@@ -606,7 +606,9 @@
             # Redact/restore round trip per format keeps comments and the stored secrets.
             cases = {
                 ("codex", "config"): '# keep\nmodel = "m"\n[mcp_servers.s]\ncommand = "x"\nenv = { TOKEN = "sk-toml" } # c\n',
-                ("devin", "config"): '{\n  // keep\n  "proxy": {"url": "http://u:sk-jsonc@h"},\n  "agent": {"model": "m"},\n}\n',
+                ("devin", "config"): '{\n  // keep\n  "proxy": {"url": "http://u:sk-jsonc@h"},\n  "agent": {"model": "m"}\n}\n',
+              # opencode's jsonc-parser runs with allowTrailingComma.
+              ("opencode", "opencode.json"): '{\n  // keep\n  "provider": {"p": {"options": {"apiKey": "sk-oc"}}},\n}\n',
                 ("claude", "settings"): '{"env": {"K": "sk-json"}, "model": "m", "x": "keep"}\n',
               # qwen strips comments before JSON.parse, so a commented file must still save.
               ("qwen", "settings"): '{\n  // keep\n  "security": {"auth": {"apiKey": "sk-qwen"}}\n}\n',
@@ -628,6 +630,10 @@
             codex = read("codex", "config")
             err(422, hs.run_op, "write", "codex", "config", codex["text"].replace('"m"', '"<redacted>"'), codex["hash"])
             err(404, hs.run_op, "write", "codex", "nope", "", codex["hash"])
+            # A trailing comma would break qwen (strip-json-comments then JSON.parse).
+            q = read("qwen", "settings")
+            e = err(422, hs.run_op, "write", "qwen", "settings", '{"a": 1,}', q["hash"])
+            assert e.detail["line"] == 1 and "trailing comma" in str(e), e
             err(422, hs.run_op, "write", "codex", "config", "model = ", codex["hash"])
             # A stale hash writes nothing.
             p = file("codex", "config").path()
