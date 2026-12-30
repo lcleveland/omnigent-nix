@@ -190,7 +190,7 @@ new file mode 100644
 index 0000000..af71f43
 --- /dev/null
 +++ b/omnigent/host/harness_settings.py
-@@ -0,0 +1,1034 @@
+@@ -0,0 +1,1053 @@
 +"""Fixed user-level harness settings files: read them redacted, write them safely.
 +
 +Each family's table names its files by id, so the server never sends a path. Secrets are
@@ -775,6 +775,24 @@ index 0000000..af71f43
 +    return family if family in FAMILIES else None
 +
 +
++def installed(family: str) -> bool:
++    """Whether the family's harness is installed here, by omnigent's own probes.
++
++    Resolving the CLI is the half of ``harness_cli_installed`` that readiness calls
++    binary-missing; an out-of-date CLI still has settings to edit.
++    """
++    if family == "copilot":
++        # An in-process SDK harness with no CLI: installed means its optional extra is.
++        from omnigent.onboarding.copilot_auth import copilot_sdk_installed
++
++        return copilot_sdk_installed()
++    from omnigent.onboarding.harness_install import _all_harness_name_to_key, harness_cli_binary
++
++    keys = _all_harness_name_to_key()
++    key = keys.get(f"{family}-native") or keys.get(family)
++    return key is not None and harness_cli_binary(key) is not None
++
++
 +# --- key paths and globs -------------------------------------------------------------------
 +
 +KeyPath = tuple[str | int, ...]
@@ -1128,21 +1146,20 @@ index 0000000..af71f43
 +        out["error"] = str(exc)
 +        text = None
 +    if f is not fam.files[0] or fam.layer is None:
-+        reason = "Nix defaults cover only the main settings file" if fam.layer else (
-+            f"Nix defaults unavailable for {family}; set it in the web UI"
-+        )
++        # The UI shows each reason after "Nix defaults: ".
++        reason = "only for the main settings file" if fam.layer else "unavailable for this harness"
 +        out["nix"] = {"text": None, "unavailable": reason}
 +        return out
 +    layer = fam.layer()
 +    if not layer.is_file():
-+        out["nix"] = {"text": None, "unavailable": "no Nix defaults are set"}
++        out["nix"] = {"text": None, "unavailable": "none set"}
 +        return out
 +    layer_fmt = {".toml": "toml", ".yaml": "yaml"}.get(layer.suffix, "json")
 +    layer_text = layer.read_text(encoding="utf-8")
 +    try:
 +        out["nix"] = {"text": redact(f._replace(fmt=layer_fmt), layer_text), "unavailable": None}
 +    except SettingsError as exc:
-+        out["nix"] = {"text": None, "unavailable": f"the Nix layer did not parse: {exc}"}
++        out["nix"] = {"text": None, "unavailable": f"did not parse: {exc}"}
 +        return out
 +    if text:
 +        out["overrides"] = sorted(_set_paths(f.fmt, text) & _set_paths(layer_fmt, layer_text))
@@ -1216,6 +1233,8 @@ index 0000000..af71f43
 +    family = family_of(harness)
 +    if family is None:
 +        raise SettingsError(404, "settings are not editable for this harness")
++    if not installed(family):
++        raise SettingsError(404, "the harness is not installed on this host")
 +    files = FAMILIES[family].files
 +    if op == "read":
 +        return {"harness": family, "files": [_describe(family, f) for f in files]}

@@ -1,7 +1,8 @@
 Ours, future upstream PR: harness settings editor (UI). Each harness page edits its raw user-level
 settings files over GET/PUT /v1/hosts/{id}/harnesses/{harness}/settings: file tabs, the Nix layer
 or why there is none, redacted secrets, 409 reload, 422 line, 428 command confirm,
-schema warnings (omnigent-nix #38).
+schema warnings (omnigent-nix #38). Genie, grok, jcode and copilot, which have no page upstream,
+get a card and a page holding their editor, shown only when the host has them installed.
 
 diff --git a/web/src/hooks/useHosts.ts b/web/src/hooks/useHosts.ts
 --- a/web/src/hooks/useHosts.ts
@@ -86,7 +87,7 @@ diff --git a/web/src/hooks/useHosts.ts b/web/src/hooks/useHosts.ts
 +  });
 +}
 diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pages/settings/HarnessSettingsEditor.test.tsx
---- a/web/src/pages/settings/HarnessSettingsEditor.test.tsx
+--- /dev/null
 +++ b/web/src/pages/settings/HarnessSettingsEditor.test.tsx
 @@ -0,0 +1,79 @@
 +// The 428 flow: a save that adds a command asks first, then resends with confirmed: true.
@@ -126,7 +127,7 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pag
 +  hash: "h1",
 +  text: 'model = "a"\n',
 +  overrides: [],
-+  nix: { text: null, unavailable: "Nix defaults unavailable for genie; set it in the web UI" },
++  nix: { text: null, unavailable: "unavailable for this harness" },
 +};
 +
 +it("confirms new commands, then resends with confirmed", async () => {
@@ -140,7 +141,7 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pag
 +      <HarnessSettingsEditor host={{ host_id: "h", name: "box" } as Host} harness="genie" />
 +    </QueryClientProvider>,
 +  );
-+  expect(await screen.findByText(/Nix defaults unavailable for genie/)).toBeTruthy();
++  expect(await screen.findByText("Nix defaults: unavailable for this harness")).toBeTruthy();
 +  fireEvent.change(await screen.findByLabelText("editor"), {
 +    target: { value: 'notify = "rm -rf /"\n' },
 +  });
@@ -169,9 +170,9 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pag
 +  expect(await screen.findByText("fails the schema's type")).toBeTruthy();
 +});
 diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/settings/HarnessSettingsEditor.tsx
---- a/web/src/pages/settings/HarnessSettingsEditor.tsx
+--- /dev/null
 +++ b/web/src/pages/settings/HarnessSettingsEditor.tsx
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,184 @@
 +import { lazy, Suspense, useState } from "react";
 +import { useResolvedThemeMode } from "@/components/theme/useResolvedThemeMode";
 +import { Button } from "@/components/ui/button";
@@ -197,15 +198,7 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/se
 +type Command = { path: string; value: string };
 +
 +/** The harness's raw user-level settings files, editable in place (omnigent-nix #42). */
-+export function HarnessSettingsEditor({
-+  host,
-+  harness,
-+  title = "Settings files",
-+}: {
-+  host: Host;
-+  harness: string;
-+  title?: string;
-+}) {
++export function HarnessSettingsEditor({ host, harness }: { host: Host; harness: string }) {
 +  const { data, error, isPending, refetch } = useHarnessSettings(host.host_id, harness);
 +  const save = useSaveHarnessSettings(host.host_id, harness);
 +  const [selected, setSelected] = useState<string>();
@@ -246,10 +239,11 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/se
 +    save.reset();
 +    void refetch();
 +  };
-+  const nixReason = file.nix?.unavailable ?? "";
 +  return (
 +    <section className="flex flex-col gap-4">
-+      <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{title}</h2>
++      <h2 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
++        Settings files
++      </h2>
 +      <Tabs
 +        value={file.id}
 +        onValueChange={(id) => {
@@ -278,11 +272,7 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/se
 +                </pre>
 +              </details>
 +            ) : (
-+              <p className="text-xs text-muted-foreground">
-+                {nixReason.startsWith("Nix defaults unavailable")
-+                  ? nixReason
-+                  : `Nix defaults unavailable: ${nixReason}`}
-+              </p>
++              <p className="text-xs text-muted-foreground">Nix defaults: {file.nix.unavailable}</p>
 +            ))}
 +          {file.overrides && file.overrides.length > 0 && (
 +            <p className="text-xs text-muted-foreground">
@@ -367,10 +357,91 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/se
 +    </section>
 +  );
 +}
+diff --git a/web/src/pages/settings/HarnessSettingsPlacement.test.tsx b/web/src/pages/settings/HarnessSettingsPlacement.test.tsx
+--- /dev/null
++++ b/web/src/pages/settings/HarnessSettingsPlacement.test.tsx
+@@ -0,0 +1,69 @@
++// Settings editors live on their harness's own page, never stacked under the grid; a harness
++// without an upstream page gets a card only when the host reads its settings (404: not installed).
++
++import { render, screen, waitFor } from "@testing-library/react";
++import { MemoryRouter } from "react-router-dom";
++import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
++import { TooltipProvider } from "@/components/ui/tooltip";
++import { expect, it, vi } from "vitest";
++import type { Host } from "@/hooks/useHosts";
++import { ApiError } from "@/lib/sessionsApi";
++import { SettingsHarnessesSection } from "./SettingsHarnessesSection";
++
++const HOST: Host = {
++  host_id: "h1",
++  name: "box",
++  owner: "me",
++  status: "online",
++  configured_harnesses: { "hermes-native": true },
++};
++// grok is installed on the host; jcode, genie and copilot are not.
++vi.mock("@/hooks/useHosts", async (importActual) => ({
++  ...(await importActual()),
++  useHosts: () => ({ data: [HOST], isPending: false }),
++  useHarnessStartup: () => ({ data: undefined, error: null, isPending: false }),
++  useRefreshHarnessAccounts: () => ({ data: undefined, isPending: false }),
++  useHarnessSettings: (_host: string, harness: string) =>
++    harness === "grok" || harness === "hermes-native"
++      ? { data: [], error: null, isPending: false }
++      : { data: undefined, error: new ApiError("missing", 404, null), isPending: false },
++}));
++vi.mock("@/hooks/useCuratedOutHarnesses", () => ({ useCuratedOutHarnesses: () => new Set() }));
++vi.mock("@/lib/CapabilitiesContext", () => ({ useServerInfo: () => ({ features: {} }) }));
++vi.mock("@/shell/NewChatDialog", () => ({ ComposerAgentIcon: () => <span /> }));
++vi.mock("./HarnessSettingsEditor", () => ({
++  HarnessSettingsEditor: ({ harness }: { harness: string }) => (
++    <div data-testid={`editor-${harness}`} />
++  ),
++}));
++
++function renderAt(path: string) {
++  return render(
++    <QueryClientProvider client={new QueryClient()}>
++      <TooltipProvider>
++        <MemoryRouter initialEntries={[path]}>
++          <SettingsHarnessesSection />
++        </MemoryRouter>
++      </TooltipProvider>
++    </QueryClientProvider>,
++  );
++}
++
++it("lists no editors under the grid, and a card only for an installed extra harness", async () => {
++  renderAt("/settings/harnesses");
++  expect(await screen.findByTestId("harness-card-grok")).toBeTruthy();
++  for (const id of ["jcode", "genie", "copilot"])
++    expect(screen.queryByTestId(`harness-card-${id}`)).toBeNull();
++  expect(screen.queryByTestId(/^editor-/)).toBeNull();
++});
++
++it("renders an extra harness's editor on its own page", async () => {
++  renderAt("/settings/harnesses/grok");
++  expect(await screen.findByTestId("editor-grok")).toBeTruthy();
++  expect(screen.getByRole("heading", { name: "Grok" })).toBeTruthy();
++});
++
++it("renders a native harness's editor on its detail page", async () => {
++  renderAt("/settings/harnesses/hermes-native");
++  await waitFor(() => expect(screen.getByTestId("editor-hermes-native")).toBeTruthy());
++});
 diff --git a/web/src/pages/settings/SettingsHarnessesSection.tsx b/web/src/pages/settings/SettingsHarnessesSection.tsx
 --- a/web/src/pages/settings/SettingsHarnessesSection.tsx
 +++ b/web/src/pages/settings/SettingsHarnessesSection.tsx
-@@ -47,6 +47,7 @@
+@@ -27,6 +27,7 @@
+ import { isFeatureEnabled } from "@/lib/capabilities";
+ import { ComposerAgentIcon } from "@/shell/NewChatDialog";
+ import {
++  useHarnessSettings,
+   useHarnessStartup,
+   useHosts,
+   useRefreshHarnessAccounts,
+@@ -47,6 +48,7 @@
  import { harnessAccountKey } from "@/lib/nativeHarnessModes";
  import { BackButton, HarnessCatalog } from "./HarnessCatalog";
  import { HarnessFixDialog } from "./HarnessFixDialog";
@@ -378,11 +449,12 @@ diff --git a/web/src/pages/settings/SettingsHarnessesSection.tsx b/web/src/pages
  import {
    applyHarnessFixResult,
    harnessFixMode,
-@@ -96,6 +97,14 @@
+@@ -96,6 +98,15 @@
      description: HARNESS_DESCRIPTIONS[spec.harness] ?? "",
    }));
  
-+// Harnesses the host can edit settings for but that have no page here; genie's model is set in its config.toml (omnigent-nix #47).
++// Harnesses with settings files but no card upstream: each gets a card and a page holding its editor,
++// shown only once the host reads its settings (it 404s when not installed); genie's model is set in its config.toml (omnigent-nix #47).
 +const EXTRA_SETTINGS_HARNESSES = [
 +  ["genie", "Genie"],
 +  ["grok", "Grok"],
@@ -393,26 +465,136 @@ diff --git a/web/src/pages/settings/SettingsHarnessesSection.tsx b/web/src/pages
  function hostHarnessKey(hostId: string, harness: string): string {
    return `${hostId}:${harness}`;
  }
-@@ -318,6 +327,18 @@
+@@ -223,6 +234,7 @@
+   }, [offered, query, installedOnly, selectedHost]);
+ 
+   const detail = offered.find((entry) => entry.harness === harness);
++  const extra = EXTRA_SETTINGS_HARNESSES.find(([id]) => id === harness);
+ 
+   return (
+     <div className="@container">
+@@ -248,6 +260,13 @@
+           }
+           onFix={(mode, opener) => selectedHost && openFix(detail, selectedHost, mode, opener)}
+         />
++      ) : extra ? (
++        <ExtraHarnessDetail
++          harness={extra[0]}
++          name={extra[1]}
++          host={selectedHost}
++          hostsLoading={hostsLoading}
++        />
+       ) : (
+         <>
+           <SettingsItem entry={HARNESSES_GRID_ENTRY}>
+@@ -317,6 +336,12 @@
+                 onFix={(mode) => selectedHost && openFix(entry, selectedHost, mode, "setUp")}
                />
              ))}
-           </div>
-+          {selectedHost && (
-+            <div className="mt-6 flex flex-col gap-6">
-+              {EXTRA_SETTINGS_HARNESSES.map(([id, name]) => (
-+                <HarnessSettingsEditor
-+                  key={id}
-+                  host={selectedHost}
-+                  harness={id}
-+                  title={`${name} settings`}
-+                />
++            {selectedHost &&
++              EXTRA_SETTINGS_HARNESSES.filter(([, name]) =>
++                name.toLowerCase().includes(query.trim().toLowerCase()),
++              ).map(([id, name]) => (
++                <ExtraHarnessCard key={id} harness={id} name={name} host={selectedHost} />
 +              ))}
-+            </div>
-+          )}
+           </div>
          </>
        )}
-       {fixTarget?.opener === "setUp" && (
-@@ -882,6 +903,7 @@
+@@ -605,7 +630,7 @@
+   return null;
+ }
+ 
+-function HarnessIcon({ entry }: { entry: HarnessEntry }) {
++function HarnessIcon({ entry }: { entry: { agentName: string; harness: string } }) {
+   return (
+     <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border [&_img]:size-5 [&_svg]:size-5">
+       <ComposerAgentIcon agent={{ name: entry.agentName, harness: entry.harness }} />
+@@ -634,6 +659,61 @@
+   );
+ }
+ 
++const CARD_CLASS =
++  "flex flex-col gap-2 rounded-xl border border-border bg-card p-4 transition-colors";
++// Only cards that open a details page get the hover, so it reads as clickable.
++const CARD_LINK_CLASS =
++  "hover:border-foreground/20 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none";
++
++/** Grid card for a harness without its own page upstream; absent until the host reads its settings. */
++function ExtraHarnessCard({ harness, name, host }: { harness: string; name: string; host: Host }) {
++  const { data } = useHarnessSettings(host.host_id, harness);
++  if (!data) return null;
++  return (
++    <Link
++      to={`/settings/harnesses/${harness}`}
++      className={cn(CARD_CLASS, CARD_LINK_CLASS)}
++      data-testid={`harness-card-${harness}`}
++    >
++      <div className="flex min-w-0 items-center gap-3">
++        <HarnessIcon entry={{ agentName: harness, harness }} />
++        <span className="truncate text-ui font-medium text-foreground">{name}</span>
++      </div>
++      <p className="line-clamp-2 text-sm text-muted-foreground">Settings files on {host.name}.</p>
++    </Link>
++  );
++}
++
++/** Details page for a harness without its own page upstream: its settings files editor. */
++function ExtraHarnessDetail({
++  harness,
++  name,
++  host,
++  hostsLoading,
++}: {
++  harness: string;
++  name: string;
++  host: Host | null;
++  hostsLoading: boolean;
++}) {
++  return (
++    <>
++      <BackButton label="Harnesses" to="/settings/harnesses" />
++      <div className="flex min-w-0 items-center gap-3">
++        <HarnessIcon entry={{ agentName: harness, harness }} />
++        <h1 className="truncate text-2xl font-medium">{name}</h1>
++      </div>
++      <div className="mt-6 flex flex-col gap-6">
++        {host ? (
++          <HarnessSettingsEditor host={host} harness={harness} />
++        ) : (
++          <NoHostNotice loading={hostsLoading} />
++        )}
++      </div>
++    </>
++  );
++}
++
+ /** Grid card. An installed harness's card opens its details page. */
+ function HarnessCard({
+   entry,
+@@ -705,8 +785,7 @@
+       </p>
+     </>
+   );
+-  const className =
+-    "flex flex-col gap-2 rounded-xl border border-border bg-card p-4 transition-colors";
++  const className = CARD_CLASS;
+   // The grid cell wraps the card so search can reveal it; the card still fills the cell's height.
+   return (
+     <SettingsItem entry={card} className="grid">
+@@ -715,11 +794,7 @@
+           {...settingsControlProps(card, "open")}
+           aria-describedby={`${statusId} ${descriptionId}`}
+           to={`/settings/harnesses/${entry.harness}${status.ready ? "" : "?tab=settings"}`}
+-          // Only cards that open a details page get the hover, so it reads as clickable.
+-          className={cn(
+-            className,
+-            "hover:border-foreground/20 hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+-          )}
++          className={cn(className, CARD_LINK_CLASS)}
+           data-testid={`harness-card-${entry.harness}`}
+           componentId="settings.harnesses.open"
+         >
+@@ -882,6 +957,7 @@
        )}
        {credentialCard}
        <StartupSettings host={host} harness={entry.harness} />
@@ -420,7 +602,7 @@ diff --git a/web/src/pages/settings/SettingsHarnessesSection.tsx b/web/src/pages
      </div>
    ) : null;
    // The host inventory only covers these families' MCP servers, skills, and plugins.
-@@ -919,6 +941,7 @@
+@@ -919,6 +995,7 @@
                />
              )}
              {credentialCard}
@@ -428,7 +610,7 @@ diff --git a/web/src/pages/settings/SettingsHarnessesSection.tsx b/web/src/pages
            </>
          ) : canFix ? (
            <>
-@@ -934,6 +957,7 @@
+@@ -934,6 +1011,7 @@
              )}
              {credentialCard}
              <StartupSettings host={host} harness={entry.harness} />
