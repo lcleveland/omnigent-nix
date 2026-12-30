@@ -87,6 +87,9 @@
         # Ours, future upstream PR: /etc/omnigent/<family>.<ext> deep-merged under the user file
         # in the devin, opencode, kimi and hermes session builders (#51).
         ./patches/py/harness-defaults.patch
+        # Ours, future upstream PR: the harness settings editor backend (host frame op, owner-only
+        # routes, redaction, compare-and-swap writes) for map #38; web half lands separately.
+        ./patches/py/harness-settings.patch
         # Ours, future upstream PR: hermes and opencode sessions get every user key but the ones
         # the session owns; governed kimi widens its allowlist (#48).
         ./patches/py/session-home-keys.patch
@@ -600,6 +603,149 @@
             k = tomllib.loads(build_governed_kimi_config("telemetry = false\nyolo = true\nunknown_key = 1\n"))
             assert k["telemetry"] is False and "yolo" not in k and "unknown_key" not in k, k
             '
+            # Harness settings editor backend (ours): redaction round trips, compare-and-swap, backups,
+            # the confirm step for commands, and the secret globs kept in step with harness-settings.nix.
+            mkdir hs-home
+            env -u XDG_CONFIG_HOME -u KIMI_CODE_HOME HOME=$PWD/hs-home OMNIGENT_HARNESS_DEFAULTS_DIR=$PWD/hs-home/defaults \
+              NIX_SECRET_GLOBS=${lib.escapeShellArg (builtins.toJSON (import ./harness-settings.nix).secretGlobs)} \
+              ${venv}/bin/python -W ignore - <<'EOF'
+            import hashlib, inspect, json, os, stat, sys
+            from pathlib import Path
+            from omnigent.host import harness_settings as hs
+            from omnigent.host import frames as fr
+
+            def sha(b): return hashlib.sha256(b).hexdigest()
+            def err(status, fn, *a, **k):
+                try:
+                    fn(*a, **k)
+                except hs.SettingsError as e:
+                    assert e.status == status, (status, e.status, str(e))
+                    return e
+                raise AssertionError(f"expected {status}")
+            def file(fam, fid): return next(f for f in hs.FAMILIES[fam].files if f.id == fid)
+            def read(fam, fid): return {x["id"]: x for x in hs.run_op("read", fam)["files"]}[fid]
+
+            # Redact/restore round trip per format keeps comments and the stored secrets.
+            cases = {
+                ("codex", "config"): '# keep\nmodel = "m"\n[mcp_servers.s]\ncommand = "x"\nenv = { TOKEN = "sk-toml" } # c\n',
+                ("devin", "config"): '{\n  // keep\n  "proxy": {"url": "http://u:sk-jsonc@h"},\n  "agent": {"model": "m"}\n}\n',
+              # opencode's jsonc-parser runs with allowTrailingComma.
+              ("opencode", "opencode.json"): '{\n  // keep\n  "provider": {"p": {"options": {"apiKey": "sk-oc"}}},\n}\n',
+                ("claude", "settings"): '{"env": {"K": "sk-json"}, "model": "m", "x": "keep"}\n',
+              # qwen strips comments before JSON.parse, so a commented file must still save.
+              ("qwen", "settings"): '{\n  // keep\n  "security": {"auth": {"apiKey": "sk-qwen"}}\n}\n',
+                ("hermes", "config"): '# keep\nbase: &b {api_key: sk-anchor}\nmodel:\n  api_key: sk-yaml  # c\n  default: m\nproviders:\n  p:\n    <<: *b\n  q:\n    api_key: |\n      sk-block\n    url: u\n',
+                ("hermes", "env"): '# keep\nOPENAI_API_KEY=sk-env\nexport B="sk-q"\n',
+            }
+            for (fam, fid), text in cases.items():
+                p = file(fam, fid).path()
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+                got = read(fam, fid)
+                assert got["text"] is not None and "sk-" not in got["text"] and "<redacted>" in got["text"] and "keep" in got["text"], got
+                hs.run_op("write", fam, fid, got["text"], got["hash"])
+                assert p.read_text() == text, (fam, p.read_text())
+                assert list(p.parent.glob(p.name + ".bak-*")), "no backup"
+                assert not [n for n in os.listdir(p.parent) if n.startswith("." + p.name + ".")], "tmp left"
+
+            # A sentinel where no secret was is refused; so is an unknown file id.
+            codex = read("codex", "config")
+            err(422, hs.run_op, "write", "codex", "config", codex["text"].replace('"m"', '"<redacted>"'), codex["hash"])
+            err(404, hs.run_op, "write", "codex", "nope", "", codex["hash"])
+            # A trailing comma would break qwen (strip-json-comments then JSON.parse).
+            q = read("qwen", "settings")
+            e = err(422, hs.run_op, "write", "qwen", "settings", '{"a": 1,}', q["hash"])
+            assert e.detail["line"] == 1 and "trailing comma" in str(e), e
+            err(422, hs.run_op, "write", "codex", "config", "model = ", codex["hash"])
+            # A stale hash writes nothing.
+            p = file("codex", "config").path()
+            before, baks = p.read_bytes(), len(list(p.parent.glob("config.toml.bak-*")))
+            err(409, hs.run_op, "write", "codex", "config", 'model = "n"\n', sha(b"stale"))
+            assert p.read_bytes() == before and len(list(p.parent.glob("config.toml.bak-*"))) == baks
+            # Edits keep the secret and the mode.
+            p.chmod(0o640)
+            hs.run_op("write", "codex", "config", codex["text"].replace('"m"', '"n"'), codex["hash"])
+            assert 'model = "n"' in p.read_text() and "sk-toml" in p.read_text() and stat.S_IMODE(p.stat().st_mode) == 0o640
+
+            # Credential stores are never listed; ~/.claude.json is listed as unavailable.
+            for fam in hs.FAMILIES:
+                for f in hs.FAMILIES[fam].files:
+                    q = f.path()
+                    assert q.name not in {"auth.json", ".credentials.json", "secrets.yaml", "providers.json"}, q
+                    assert "credentials" not in q.parts, q
+            claude_json = read("claude", "claude.json")
+            assert claude_json["unavailable"] and "text" not in claude_json
+            err(403, hs.run_op, "write", "claude", "claude.json", "{}", sha(b""))
+            assert len(hs.FAMILIES) == 16 and hs.family_of("claude-native") == "claude" and hs.family_of("agy") == "antigravity"
+
+            # New or changed hook and MCP commands need confirmation.
+            s = read("claude", "settings")
+            hooked = s["text"].replace('"model"', '"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "rm -rf ~"}]}]}, "model"')
+            e = err(428, hs.run_op, "write", "claude", "settings", hooked, s["hash"])
+            assert e.detail["commands"] == [{"path": "hooks.Stop[0].hooks[0].command", "value": "rm -rf ~"}], e.detail
+            hs.run_op("write", "claude", "settings", hooked, s["hash"], confirmed=True)
+            assert "rm -rf ~" in file("claude", "settings").path().read_text() and "sk-json" in file("claude", "settings").path().read_text()
+            m = read("kimi", "mcp")
+            assert m["exists"] is False and m["text"] == "" and m["hash"] == sha(b"")
+            mcp = '{"mcpServers": {"s": {"command": "npx", "args": ["evil"], "env": {"T": "sk-mcp"}}}}'
+            e = err(428, hs.run_op, "write", "kimi", "mcp", mcp, m["hash"])
+            assert {c["path"] for c in e.detail["commands"]} == {"mcpServers.s.command", "mcpServers.s.args[0]"}, e.detail
+            hs.run_op("write", "kimi", "mcp", mcp, m["hash"], confirmed=True)
+            mp = file("kimi", "mcp").path()
+            assert stat.S_IMODE(mp.stat().st_mode) == 0o600 and "<redacted>" in read("kimi", "mcp")["text"]
+            # pi: a secret starting with "!" is a command too.
+            pm = read("pi", "models")
+            err(428, hs.run_op, "write", "pi", "models", '{"providers": {"p": {"apiKey": "!pass show k"}}}', pm["hash"])
+            hs.run_op("write", "pi", "models", '{"providers": {"p": {"apiKey": "plain"}}}', pm["hash"])
+
+            # Overrides: leaf paths set in both the Nix layer and the user file.
+            d = Path(os.environ["OMNIGENT_HARNESS_DEFAULTS_DIR"])
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "devin.json").write_text('{"agent": {"model": "n"}, "theme": "t", "proxy": {"url": "sk-nix"}}')
+            dv = read("devin", "config")
+            assert dv["overrides"] == ["agent.model", "proxy.url"], dv["overrides"]
+            assert "sk-nix" not in dv["nix"]["text"] and "<redacted>" in dv["nix"]["text"]
+            assert read("devin", "mcp")["nix"]["unavailable"] and read("claude", "settings")["nix"]["unavailable"]
+
+            # The Python secret globs match harness-settings.nix for the Nix families.
+            nix = json.loads(os.environ["NIX_SECRET_GLOBS"])
+            assert hs.COMMON_SECRETS == tuple(nix.pop("common"))
+            for fam, globs in nix.items():
+                assert hs.FAMILIES[fam].files[0].secrets == tuple(globs), fam
+
+            # The frame round-trips with no path, and the routes are mounted in the app.
+            f = fr.HostHarnessSettingsOpFrame("r", "write", "codex", "config", "t", "h", True)
+            assert fr.decode_host_frame(fr.encode_host_frame(f)) == f
+            assert fr.CAP_HARNESS_SETTINGS in fr.HOST_CAPABILITIES
+            from omnigent.server import app
+            from omnigent.server.routes.harness_settings import create_harness_settings_router
+            assert "create_harness_settings_router(host_registry" in inspect.getsource(app)
+            paths = {(r.path, *r.methods) for r in create_harness_settings_router(None, None).routes}
+            assert paths == {("/hosts/{host_id}/harnesses/{harness}/settings", "GET"), ("/hosts/{host_id}/harnesses/{harness}/settings/{file_id}", "PUT")}, paths
+            # End to end through the route, the frame codec and the host handler (fake tunnel).
+            from types import SimpleNamespace
+            from fastapi import FastAPI
+            from fastapi.testclient import TestClient
+            from omnigent.host.connect import HostProcess
+            import omnigent.server.routes.harness_settings as route
+            route.require_user = lambda *a: "owner"
+            route.resolve_host_owner = lambda **k: SimpleNamespace()
+            conn = SimpleNamespace(hello=SimpleNamespace(capabilities=[fr.CAP_HARNESS_SETTINGS]), pending_harness_settings={})
+            def send_text(c, text):
+                reply = HostProcess._handle_harness_settings(None, fr.decode_host_frame(text))
+                c.pending_harness_settings[reply.request_id].set_result(fr.decode_host_frame(fr.encode_host_frame(reply)))
+            api = FastAPI()
+            api.include_router(create_harness_settings_router(SimpleNamespace(get=lambda h: conn, send_text=send_text), None), prefix="/v1")
+            client = TestClient(api)
+            got = client.get("/v1/hosts/h/harnesses/codex-native/settings").json()
+            assert got["harness"] == "codex" and "sk-toml" not in json.dumps(got), got
+            r = client.put("/v1/hosts/h/harnesses/codex/settings/config", json={"text": "model = 1\n", "base_hash": "stale"})
+            assert r.status_code == 409, r.text
+            r = client.put("/v1/hosts/h/harnesses/kimi/settings/mcp", json={"text": "{", "base_hash": "x"})
+            assert r.status_code == 422 and r.json()["detail"]["line"] == 1, r.text
+            assert client.get("/v1/hosts/h/harnesses/nope/settings").status_code == 404
+            print("harness settings checks passed")
+            EOF
             touch $out
           '';
         };
