@@ -4,3 +4,8 @@ name = "omnigent-env"
 version = "0"
 requires-python = "==3.13.*"
 dependencies = ["omnigent==0.27.0"]
+
+[project.optional-dependencies]
+cursor = ["omnigent[cursor]"]
+antigravity = ["omnigent[antigravity]"]
+copilot = ["omnigent[copilot]"]

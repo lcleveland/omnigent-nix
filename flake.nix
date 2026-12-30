@@ -43,6 +43,21 @@
               # The SDK's bundled claude (~313 MiB) won't run on NixOS (stub-ld) and is only a
               # fallback when no `claude` is on PATH; users bring claude-code from nixpkgs.
               (final: prev: {
+                # prototype #19: default the SDK to our pinned CLI; the host daemon scrubs COPILOT_CLI_PATH.
+                github-copilot-sdk = prev.github-copilot-sdk.overrideAttrs (old: {
+                  postInstall = (old.postInstall or "") + ''
+                    substituteInPlace $out/${final.python.sitePackages}/copilot/client.py \
+                      --replace-fail 'env_cli_path = lookup.get("COPILOT_CLI_PATH")' \
+                        'env_cli_path = lookup.get("COPILOT_CLI_PATH") or "${copilotCli}/bin/copilot"'
+                  '';
+                });
+                # prototype #19: the bridge launcher shells out to dirname, absent from the runner's PATH.
+                cursor-sdk = prev.cursor-sdk.overrideAttrs (old: {
+                  postInstall = (old.postInstall or "") + ''
+                    substituteInPlace $out/${final.python.sitePackages}/cursor_sdk/_vendor/bridge/bin/cursor-sdk-bridge \
+                      --replace-fail '$(dirname' '$(${pkgs.coreutils}/bin/dirname'
+                  '';
+                });
                 claude-agent-sdk = prev.claude-agent-sdk.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
                     rm $out/${final.python.sitePackages}/claude_agent_sdk/_bundled/claude
@@ -51,6 +66,19 @@
               })
             ]
           );
+      # github-copilot-sdk 1.0.35 speaks protocol 3; nixpkgs' CLI 1.0.129 speaks 4. Pin the SDK's CLI.
+      copilotCli =
+        (import nixpkgs {
+          inherit system;
+          config.allowUnfree = true;
+        }).github-copilot-cli.overrideAttrs
+          (old: rec {
+            version = "1.0.112";
+            src = pkgs.fetchurl {
+              url = "https://github.com/github/copilot-cli/releases/download/v${version}/github-copilot-${version}-linux-x64.tgz";
+              hash = "sha256-ydyrndNN1TZjzuAE5iinmVORVYUPzU22qpTiYVsM4Vc=";
+            };
+          });
       venv = pythonSet.mkVirtualEnv "omnigent-env" workspace.deps.default;
 
       # Expose only the two CLIs. tmux goes first so it beats the tuios shim; the env defaults
@@ -82,6 +110,14 @@
       packages.${system} = {
         inherit omnigent;
         default = omnigent;
+      }
+      # prototype #19: one venv per SDK extra, plus all three
+      // lib.genAttrs [ "cursor" "antigravity" "copilot" ] (
+        e: pythonSet.mkVirtualEnv "omnigent-env-${e}" { omnigent-env = [ e ]; }
+      )
+      // {
+        sdk-all = pythonSet.mkVirtualEnv "omnigent-env-all" workspace.deps.all;
+        copilot-cli = copilotCli;
       };
 
       overlays.default = final: _prev: {
@@ -137,6 +173,28 @@
             touch $out
           '';
         };
+
+      # prototype #19: offline VM, so no paid service can be reached; each SDK harness runs to its auth stop.
+      legacyPackages.${system}.sdk-extras-vm = pkgs.testers.runNixOSTest {
+        name = "omnigent-sdk-extras";
+        nodes.machine = {
+          virtualisation.memorySize = 4096;
+          environment.systemPackages = [
+            pkgs.tmux
+            pkgs.git
+          ];
+          environment.variables = {
+            OMNIGENT_NO_UPDATE_CHECK = "1";
+            # Fake keys get past omnigent's launch gate to each SDK's own auth failure; the VM is offline.
+            CURSOR_API_KEY = "fake-key";
+            COPILOT_GITHUB_TOKEN = "fake-token";
+            # The host daemon scrubs env; forward the fake keys explicitly.
+            OMNIGENT_RUNNER_ENV_PASSTHROUGH = "CURSOR_API_KEY,COPILOT_GITHUB_TOKEN";
+          };
+        };
+        testScript =
+          builtins.readFile ./proto-sdk-extras.py + "\nrun_all('${self.packages.${system}.sdk-all}')\n";
+      };
 
       formatter.${system} = pkgs.nixfmt-tree;
     };
