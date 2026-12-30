@@ -1,0 +1,6 @@
+go /settings/harnesses/codex-native
+js (()=>{[...document.querySelectorAll('button')].find(b=>b.innerText.trim().match(/^(Set up|Install)/)).click();return 1})()
+js [...document.querySelectorAll("button")].map(b=>b.innerText.trim()).filter(Boolean)
+sleep 2
+shot 0-baseline-codex-setup
+js [...document.querySelectorAll('[role=dialog]')].map(d=>d.innerText)

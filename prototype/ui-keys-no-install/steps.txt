@@ -1,0 +1,20 @@
+go /settings/harnesses/codex-native
+js (()=>{[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Set up').click();return 1})()
+sleep 2
+shot 5-codex-setup-patched
+go /settings/harnesses/claude-native
+js (()=>{[...document.querySelectorAll('button')].find(b=>b.innerText.includes('Reconfigure')).click();return 1})()
+sleep 2
+js (()=>{[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText.includes('API key or gateway')).click();return 1})()
+sleep 2
+js (()=>{const i=document.querySelector('[role=dialog] input[placeholder="Paste an API key"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i,'sk-test-fake');i.dispatchEvent(new Event('input',{bubbles:true}));return 1})()
+sleep 1
+shot 6-claude-keyform
+js (()=>{[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText.trim()==='Save').click();return 1})()
+sleep 5
+shot 7-claude-after-save
+js [...document.querySelectorAll('[role=dialog]')].map(d=>d.innerText)
+go /settings/harnesses
+shot 8-harnesses-after
+js document.body.innerText.match(/Claude Code\n[^\n]*/)[0]
+js /install/i.test(document.body.innerText)
