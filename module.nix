@@ -66,6 +66,22 @@ let
     kimi = "omnigent/kimi.toml";
     hermes = "omnigent/hermes.yaml";
   };
+  # Families that can run on omnigent's local provider (patches/py/local-provider-*.patch).
+  localProviderFamilies = [
+    "pi"
+    "opencode"
+    "goose"
+    "qwen"
+    "kimi"
+    "hermes"
+    "copilot"
+  ];
+  localPorts = {
+    ollama = 11434;
+    vllm = 8000;
+    lmstudio = 1234;
+    llamacpp = 8080;
+  };
   keys = import ./harness-settings.nix;
   toGlob = g: lib.splitString "." (lib.replaceStrings [ "[]" ] [ ".[]" ] g);
   # Does glob match a prefix of path, so everything under a secret key counts too?
@@ -178,7 +194,19 @@ let
     # comma lists if users need their own passthrough often
     OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
   }
-  // lib.optionalAttrs (!h.hermes.localProvider) { OMNIGENT_HERMES_LOCAL_PROVIDER = "0"; };
+  // lib.optionalAttrs (cfg.localProvider.default != "auto") {
+    OMNIGENT_LOCAL_PROVIDER = cfg.localProvider.default;
+  }
+  // lib.optionalAttrs (cfg.localProvider.ports != localPorts) {
+    OMNIGENT_LOCAL_PROVIDER_PORTS = lib.concatStringsSep "," (
+      lib.mapAttrsToList (k: p: "${k}=${toString p}") cfg.localProvider.ports
+    );
+  }
+  // lib.listToAttrs (
+    map (f: lib.nameValuePair "OMNIGENT_${lib.toUpper f}_LOCAL_PROVIDER" "0") (
+      lib.filter (f: !h.${f}.localProvider) localProviderFamilies
+    )
+  );
   sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
   # What the rest of the config installs, so a harness the user already has isn't added again.
   # shortcut: matches meta.mainProgram only; wrappers without meta and installs outside this config
@@ -255,14 +283,37 @@ in
               "Nix defaults unavailable for ${family}; set it in the web UI. Any value fails eval.";
         };
       }
-      // lib.optionalAttrs (family == "hermes") {
+      // lib.optionalAttrs (lib.elem family localProviderFamilies) {
         localProvider = lib.mkOption {
           type = lib.types.bool;
           default = true;
-          description = "Route bundled hermes to omnigent's detected local provider (Ollama, vLLM, LM Studio, llama.cpp); set false to use hermes's own provider config.";
+          description =
+            if family == "hermes" then
+              "Route bundled hermes to omnigent's detected local provider (see `localProvider`); set false to use hermes's own provider config."
+            else
+              "Route ${family} to omnigent's detected local provider (see `localProvider`) when it has no login or key of its own; set false to never do that.";
         };
       }
     ) harnessAttrs;
+    localProvider = {
+      default = lib.mkOption {
+        type = lib.types.enum ([ "auto" ] ++ lib.attrNames localPorts);
+        default = "auto";
+        description = ''
+          The local OpenAI-compatible server omnigent detects and routes harnesses to. `auto`
+          adopts the first that answers, in the order ollama, vllm, lmstudio, llamacpp; a named
+          kind probes only that one.
+        '';
+      };
+      ports = lib.mapAttrs (
+        kind: port:
+        lib.mkOption {
+          type = lib.types.port;
+          default = port;
+          description = "Port the ${kind} server listens on at 127.0.0.1.";
+        }
+      ) localPorts;
+    };
     features = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "-?[a-z0-9_]+");
       # Upstream ships these betas off; this is a starting set. Setting the option replaces it.

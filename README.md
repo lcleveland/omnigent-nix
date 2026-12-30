@@ -56,11 +56,13 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
   under an `env` or `headers` map are refused at eval (name a variable with `env_key` and the like
   instead). qwen lists at its concat/union merge paths (`permissions.allow`, `hooks.*`, …) are
   refused too, because users could never remove them.
-- `programs.omnigent.harnesses.hermes.localProvider` (default `true`): hermes sessions run on
-  omnigent's detected local provider (Ollama, or a vLLM, LM Studio or llama.cpp server on its
-  default port 8000, 1234 or 8080), and the hermes model menu lists that server's models. Set it
-  `false` to use hermes's own provider config (`~/.hermes`). Your own `--provider`/`--model` launch
-  args still win.
+- `programs.omnigent.localProvider.default` (default `"auto"`): the local OpenAI-compatible server
+  omnigent detects and routes harnesses to. `auto` takes the first that answers, in the order
+  `ollama`, `vllm`, `lmstudio`, `llamacpp`; naming one probes only that one.
+  `programs.omnigent.localProvider.ports.<kind>` sets where each listens on 127.0.0.1 (defaults
+  11434, 8000, 1234, 8080). See [Local provider](#local-provider).
+- `programs.omnigent.harnesses.<family>.localProvider` (default `true`, for the families in the
+  [Local provider](#local-provider) table): set it `false` to keep that harness off the local provider.
 - `programs.omnigent.service.{enable,users,startAtBoot}`: a systemd user service running
   `omni host-service-entry --local` for the listed `users` (required). It starts at login, or at
   boot with `startAtBoot = true` (enables linger for those users; keyring keys can't be read until
@@ -172,6 +174,31 @@ First-run notes:
   `OMNIGENT_OPENCODE_SKIP_VERSION_CHECK=1` and adds it to `OMNIGENT_RUNNER_ENV_PASSTHROUGH` (if you
   set that yourself, include it). Its wrapper gives it a `TMPDIR` under `$XDG_RUNTIME_DIR`, because
   it runs a library it unpacks there and `/tmp` may be noexec.
+
+### Local provider
+
+Harnesses with no login or key of their own run on omnigent's detected local provider (see
+`localProvider.default` and `ports`). A server counts only when it answers `GET /v1/models` with
+models (Ollama: when it accepts connections), and its models fill the harness's model menu.
+A harness's own credential always wins: a signed-in Claude Code, a Codex login or an OpenAI key,
+a Copilot GitHub token, and so on keep the harness on that account. Nothing is written to your
+own harness config; omnigent routes through what it already builds for each session.
+
+| family | when it routes | how |
+|---|---|---|
+| codex | no login or key (no `localProvider` switch) | omnigent's own provider routing |
+| hermes | always, unless `localProvider = false` (your `--provider`/`--model` launch args still win) | per-session `config.yaml` `model:` |
+| pi | no `~/.pi/agent/auth.json` login or keyed custom provider | session `models.json` provider |
+| opencode | no stored login, provider env key or provider config block | session `opencode.json` provider `local` |
+| goose | no `GOOSE_PROVIDER` (env or `config.yaml`) | `GOOSE_PROVIDER=openai` + `OPENAI_HOST` env |
+| qwen | no key env or `/auth` choice | `OPENAI_BASE_URL`/`OPENAI_API_KEY`/`OPENAI_MODEL` env |
+| kimi | no `kimi login` or API-key provider | session `config.toml` provider `local` (interactive sessions only, not governed ACP runs) |
+| copilot | no stored token, token env var or `gh` login | Copilot SDK bring-your-own-provider |
+
+claude, jcode, grok, genie, cursor, kiro, devin and antigravity don't use it: cursor, kiro and devin
+only talk to their own clouds, antigravity speaks only the Gemini API, genie owns its own config,
+grok's endpoint settings are unverified, jcode has no credential check to defer to, and claude's
+model menu only knows tier aliases.
 
 The package puts nixpkgs tmux, git, uv and bubblewrap first on `PATH` (tuios's tmux shim fails
 omnigent's tmux check). The SDK's bundled `claude` binary is removed (it doesn't run on NixOS).
