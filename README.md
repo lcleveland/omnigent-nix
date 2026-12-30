@@ -74,9 +74,22 @@ or with plain nix-community/impermanence:
 environment.persistence."/persist".users.<name>.directories = config.programs.omnigent.persistedHomePaths;
 ```
 
-Don't also list `.omnigent` yourself: impermanence fails on duplicate paths. This flake does not
-persist harness state (`~/.claude`, `~/.codex`, ...): that belongs to those tools. itera already
-persists `~/.claude`; add `.codex` yourself if you use codex.
+Don't also list `.omnigent` yourself: impermanence fails on duplicate paths.
+
+Harness settings you change in the web UI live in each harness's own config dir (`~/.codex`,
+`~/.config/opencode`, ...). `programs.omnigent.harnessHomePaths` lists those dirs for the
+harnesses you enabled. It's separate from `persistedHomePaths` because impermanence rejects
+duplicate dirs and you may already persist some. Drop those first (itera already persists
+`~/.claude`):
+
+```nix
+itera.impermanence.users.<name>.directories =
+  config.programs.omnigent.persistedHomePaths
+  ++ lib.subtractLists [ ".claude" ] config.programs.omnigent.harnessHomePaths;
+```
+
+These dirs hold credentials and session logs, so persisting them keeps those too. `~/.claude.json`
+is a file and isn't covered.
 
 Secrets: with a secret service running (itera enables gnome-keyring, persisted under
 `~/.local/share`) provider keys go to the keyring; without one, to `~/.omnigent/secrets.json`.
@@ -115,8 +128,8 @@ programs.omnigent.harnesses = {
 | jcode | this flake, `jcode` | `jcode` |
 | copilot | this flake, `github-copilot-cli` 1.0.112 (unfree) + SDK | `copilot` |
 
-This flake doesn't persist harness state (for example `~/.claude`, `~/.codex`, `~/.hermes`); add
-the directories of the harnesses you use to your impermanence list.
+To keep harness settings on an impermanence host, see `harnessHomePaths` under
+[Impermanence](#impermanence).
 Changing `harnesses.<family>.package` keeps the toggle's wiring (copilot's SDK uses that CLI).
 
 If your config already installs a harness's binary through `environment.systemPackages`,

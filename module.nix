@@ -30,6 +30,25 @@ let
     jcode = "jcode";
     copilot = "github-copilot-cli";
   };
+  # family -> narrowest home dir holding the settings it edits (#49).
+  harnessHomes = {
+    claude = ".claude";
+    codex = ".codex";
+    pi = ".pi/agent";
+    opencode = ".config/opencode";
+    qwen = ".qwen";
+    goose = ".config/goose";
+    kimi = ".kimi-code";
+    hermes = ".hermes";
+    cursor = ".cursor";
+    kiro = ".kiro/settings";
+    antigravity = ".gemini/antigravity-cli";
+    devin = ".config/devin";
+    genie = ".genie";
+    grok = ".grok";
+    jcode = ".jcode";
+    copilot = ".copilot";
+  };
   # Families whose omnigent harness is an SDK built into the venv.
   sdkExtras = [
     "antigravity"
@@ -175,6 +194,21 @@ in
         Home-relative directories that hold omnigent state, for an impermanence setup to
         persist, e.g. `itera.impermanence.users.<name>.directories`. Persist `.omnigent` whole:
         chat.db's WAL files live beside it.
+      '';
+    };
+    harnessHomePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      # Skipped harnesses (installed elsewhere) count: their dir still holds the settings.
+      default = map (f: harnessHomes.${f}) (lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs));
+      defaultText = lib.literalMD "the config dirs of the enabled harnesses";
+      readOnly = true;
+      description = ''
+        Home-relative config directories of the enabled harnesses, so settings changed in the
+        web UI survive a reboot on an impermanence setup. Not part of `persistedHomePaths`:
+        wire it in yourself. These directories hold credentials and session logs.
+        `~/.claude.json` is a file and isn't covered. Drop directories you already persist
+        (impermanence rejects duplicates), e.g.
+        `lib.subtractLists [ ".claude" ] config.programs.omnigent.harnessHomePaths`.
       '';
     };
   };

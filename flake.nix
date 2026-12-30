@@ -324,6 +324,19 @@
                   elsewhere.environment.sessionVariables.OMNIGENT_OPENCODE_SKIP_VERSION_CHECK == "1";
                 "skipped harnesses don't restart the service" =
                   map lib.getName elsewhere.systemd.user.services.omnigent.restartTriggers == [ "kimi-code" ];
+                "harnessHomePaths lists enabled families' dirs" =
+                  c.programs.omnigent.harnessHomePaths == [
+                    ".gemini/antigravity-cli"
+                    ".codex"
+                    ".kimi-code"
+                    ".config/opencode"
+                  ];
+                "skipped harnesses keep their home dir" =
+                  elsewhere.programs.omnigent.harnessHomePaths == [
+                    ".codex"
+                    ".kimi-code"
+                    ".config/opencode"
+                  ];
                 "service only for listed users" = unit.unitConfig.ConditionUser == [ "|alice" ];
                 "service shares the session env" =
                   unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
