@@ -117,6 +117,9 @@
         ./patches/py/first-run-defaults.patch
         # Ours: the REPL terminal gets the first-run theme through its filtered pane env.
         ./patches/py/first-run-terminal-env.patch
+        # Ours, future upstream PR: writes to a bind-mounted file (impermanence, e.g. ~/.claude.json)
+        # fall back to in place instead of failing with EBUSY.
+        ./patches/py/file-mount-writes.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -1074,6 +1077,23 @@
             err(404, hs.run_op, "read", "jcode")
             assert client.get("/v1/hosts/h/harnesses/grok/settings").json()["files"]
             print("harness settings checks passed")
+            # Impermanence bind-mounts single files: a rename onto one is EBUSY, so both the editor and
+            # Claude's workspace-trust write land in place and leave no temp file (ours).
+            import errno, json
+            from pathlib import Path
+            real_replace = os.replace
+            def busy(src, dst): raise OSError(errno.EBUSY, "Device or resource busy")
+            c = read("codex", "config")
+            os.replace = busy
+            hs.run_op("write", "codex", "config", c["text"].replace('model = "m"', 'model = "n"'), c["hash"])
+            os.replace = real_replace
+            assert 'model = "n"' in p.read_text() and not [n for n in os.listdir(p.parent) if n.startswith("." + p.name + ".")]
+            from omnigent.harnesses.claude_native.bridge import _atomic_write_user_json
+            cj = Path("claude-mounted.json").absolute(); cj.write_text("{}")
+            os.replace = busy
+            _atomic_write_user_json(cj, {"projects": {"x": {"hasTrustDialogAccepted": True}}})
+            os.replace = real_replace
+            assert json.loads(cj.read_text())["projects"]["x"]["hasTrustDialogAccepted"] and not list(cj.parent.glob(".claude-mounted.json.*"))
             EOF
             touch $out
           '';

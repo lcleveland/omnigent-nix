@@ -1,0 +1,49 @@
+Ours, future upstream PR: impermanence persists single files as bind mounts (e.g. ~/.claude.json),
+and os.replace onto a mount point fails with EBUSY. Claude's workspace-trust write then broke every
+native Claude launch in a new folder, and the settings editor could not save such a file. Both fall
+back to an in-place write after the temp file is complete (#38).
+
+--- a/omnigent/harnesses/claude_native/bridge.py
++++ b/omnigent/harnesses/claude_native/bridge.py
+@@ -2369,7 +2369,19 @@
+             handle.flush()
+             os.fsync(handle.fileno())
+         os.chmod(tmp_path, 0o600)
+-        os.replace(tmp_path, path)
++        try:
++            os.replace(tmp_path, path)
++        except OSError as exc:
++            import errno
++            import shutil
++
++            # Ours: impermanence bind-mounts single files, and a rename onto a mount point is EBUSY.
++            # Write in place; the temp copy stays on disk until that lands, so a failure loses nothing.
++            if exc.errno != errno.EBUSY:
++                raise
++            done, tmp_path = tmp_path, None
++            shutil.copyfile(done, path)
++            done.unlink()
+         tmp_path = None
+     finally:
+         if tmp_path is not None:
+--- a/omnigent/host/harness_settings.py
++++ b/omnigent/host/harness_settings.py
+@@ -1019,7 +1019,17 @@
+                 fh.flush()
+                 os.fsync(fh.fileno())
+             os.chmod(tmp, 0o600 if mode is None else mode)
+-            os.replace(tmp, target)
++            try:
++                os.replace(tmp, target)
++            except OSError as exc:
++                import errno
++                import shutil
++
++                # A bind-mounted file (impermanence) can't be renamed onto; write it in place (backed up above).
++                if exc.errno != errno.EBUSY:
++                    raise
++                shutil.copyfile(tmp, target)
++                Path(tmp).unlink()
+         except BaseException:
+             Path(tmp).unlink(missing_ok=True)
+             raise
