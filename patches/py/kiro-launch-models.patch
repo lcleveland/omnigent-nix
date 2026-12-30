@@ -1,0 +1,37 @@
+Ours, not yet upstream: Kiro launch model picker; the host lists kiro-cli's models (list_kiro_cli_model_options),
+and the pick already reaches `kiro-cli chat --model` through the session's model_override.
+
+--- a/omnigent/host/connect.py
++++ b/omnigent/host/connect.py
+@@ -5476,6 +5497,31 @@ class HostProcess:
+                 models=with_source(devin_models),
+             )
+ 
++        if harness == "kiro-native":
++            # kiro-cli lists its account's models; the pick goes out as --model at launch.
++            try:
++                from omnigent.harnesses.kiro_native.main import list_kiro_cli_model_options
++
++                kiro_models = await asyncio.to_thread(list_kiro_cli_model_options)
++            except click.ClickException as exc:  # no kiro-cli on this host
++                return HostModelOptionsResultFrame(
++                    request_id=frame.request_id,
++                    status="failed",
++                    error=str(exc),
++                )
++            except Exception:  # no catalog, never a crash
++                _logger.warning("Kiro model catalog unavailable", exc_info=True)
++                return HostModelOptionsResultFrame(
++                    request_id=frame.request_id,
++                    status="failed",
++                    error="failed to resolve Kiro model options",
++                )
++            return HostModelOptionsResultFrame(
++                request_id=frame.request_id,
++                status="ok",
++                models=with_source(kiro_models),
++            )
++
+         if harness == "cursor-native":
+             return await self._cursor_model_options_result(frame.request_id, with_source)
+ 

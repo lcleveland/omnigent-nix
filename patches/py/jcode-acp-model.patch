@@ -1,5 +1,6 @@
 Ours, not yet upstream: jcode forwards the session model over ACP, as omnigent-ai/omnigent#18051 does for grok.
 Applies on top of #18051 (needs its forwards_model field).
+The host lists the launch picker's models with `jcode model list --json` (jcode 1.12.0's ModelListReport).
 
 --- a/omnigent/acp_cli_harnesses.py
 +++ b/omnigent/acp_cli_harnesses.py
@@ -10,3 +11,72 @@ Applies on top of #18051 (needs its forwards_model field).
 +        forwards_model=True,
      ),
  }
+--- a/omnigent/acp_cli_models.py
++++ b/omnigent/acp_cli_models.py
+@@ -15,6 +15,7 @@ Grok Build (``grok models``) prints a bullet list rather than JSON::
+ 
+ from __future__ import annotations
+ 
++import json
+ import re
+ import subprocess
+ import threading
+@@ -129,3 +130,30 @@ def clear_grok_model_cache() -> None:
+     """Drop the cached Grok Build listing (tests, and after a ``grok login``)."""
+     with _grok_cache_lock:
+         _grok_cache.clear()
++
++
++def parse_jcode_model_list(text: str) -> list[dict[str, object]]:
++    """Picker rows from ``jcode model list --json`` (``{"selected_model", "models": [...]}``)."""
++    report = json.loads(text)
++    default = report.get("selected_model")
++    return [
++        {"id": model, "displayName": model, "isDefault": model == default}
++        for model in dict.fromkeys(report.get("models") or [])
++        if isinstance(model, str) and model
++    ]
++
++
++def jcode_model_options(*, timeout_s: float = _MODEL_LIST_TIMEOUT_S) -> list[dict[str, object]]:
++    """List jcode's models for its configured provider.
++
++    shortcut: uncached, so each 15 s picker poll refreshes jcode's catalog; cache it like grok's if slow.
++    """
++    completed = subprocess.run(
++        [resolve_acp_cli_executable("jcode"), "model", "list", "--json"],
++        check=True,
++        capture_output=True,
++        text=True,
++        timeout=timeout_s,
++        stdin=subprocess.DEVNULL,
++    )
++    return parse_jcode_model_list(completed.stdout)
+--- a/omnigent/host/connect.py
++++ b/omnigent/host/connect.py
+@@ -5518,6 +5564,25 @@ class HostProcess:
+                 models=with_source(grok_models),
+             )
+ 
++        if harness == "jcode":
++            # ``jcode model list --json`` names what -m/--model (and the ACP pick) accepts.
++            try:
++                from omnigent.acp_cli_models import jcode_model_options
++
++                jcode_models = await asyncio.to_thread(jcode_model_options)
++            except Exception:  # no catalog, never a crash
++                _logger.warning("Jcode model catalog unavailable", exc_info=True)
++                return HostModelOptionsResultFrame(
++                    request_id=frame.request_id,
++                    status="failed",
++                    error="failed to resolve Jcode model options",
++                )
++            return HostModelOptionsResultFrame(
++                request_id=frame.request_id,
++                status="ok",
++                models=with_source(jcode_models),
++            )
++
+         if is_claude_sdk_harness_name(harness):
+             # SDK-mode Claude is a pass-through client with no model catalog
+             # of its own, so the endpoint listing IS the harness truth — the

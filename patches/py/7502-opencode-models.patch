@@ -1,0 +1,67 @@
+omnigent-ai/omnigent#7502 (Python half): OpenCode launch model picker; the pick lands in the session's opencode.json "model".
+Reworked, not vendored: the PR calls list_opencode_cli_model_options, which neither v0.27.0 nor upstream main has, so this adds
+a lister for opencode 2.x (`opencode models --standalone`) and drops the PR's scratch-HOME wrapper (a 1.x stdout workaround). Tests dropped.
+
+--- a/omnigent/harnesses/opencode_native/app_server.py
++++ b/omnigent/harnesses/opencode_native/app_server.py
+@@ -159,6 +159,30 @@ def find_opencode_cli(opencode_path: str | None = None) -> str:
+     return resolved
+ 
+ 
++def parse_opencode_model_list(text: str) -> list[dict[str, object]]:
++    """Picker rows from ``opencode models``, which prints one ``provider/model`` per line."""
++    lines = dict.fromkeys(line.strip() for line in text.splitlines() if "/" in line)
++    # No default mark: the session falls back to the user's own opencode model.
++    return [{"id": line, "displayName": line, "isDefault": False} for line in lines]
++
++
++def list_opencode_cli_model_options(*, timeout: float = 30.0) -> list[dict[str, object]]:
++    """List the host's OpenCode models for the launch picker.
++
++    shortcut: uncached, so each 15 s picker poll boots a private server; cache it if that is slow.
++    """
++    # --standalone: a private server, so the probe neither needs nor leaves the background one.
++    completed = subprocess.run(
++        [find_opencode_cli(), "models", "--standalone"],
++        capture_output=True,
++        text=True,
++        timeout=timeout,
++        check=True,
++        stdin=subprocess.DEVNULL,
++    )
++    return parse_opencode_model_list(completed.stdout)
++
++
+ def parse_opencode_version(text: str) -> str | None:
+     """
+     Extract a semver string from ``opencode --version`` output.
+--- a/omnigent/host/connect.py
++++ b/omnigent/host/connect.py
+@@ -5446,6 +5446,27 @@ class HostProcess:
+                 models=with_source(pi_models),
+             )
+ 
++        if harness == "opencode-native":
++            # `opencode models` lists the provider/model ids the session config accepts.
++            try:
++                from omnigent.harnesses.opencode_native.app_server import (
++                    list_opencode_cli_model_options,
++                )
++
++                opencode_models = await asyncio.to_thread(list_opencode_cli_model_options)
++            except Exception:  # no catalog, never a crash
++                _logger.warning("OpenCode model catalog unavailable", exc_info=True)
++                return HostModelOptionsResultFrame(
++                    request_id=frame.request_id,
++                    status="failed",
++                    error="failed to resolve OpenCode model options",
++                )
++            return HostModelOptionsResultFrame(
++                request_id=frame.request_id,
++                status="ok",
++                models=with_source(opencode_models),
++            )
++
+         if harness == "devin-native":
+             # devin authenticates through its own CLI login; the host shells
+             # ``devin models list`` (list_devin_cli_model_options) to preview the
