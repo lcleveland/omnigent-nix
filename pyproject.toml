@@ -4,3 +4,9 @@ name = "omnigent-env"
 version = "0"
 requires-python = "==3.13.*"
 dependencies = ["omnigent==0.27.0"]
+
+# SDK harnesses, built in by programs.omnigent.harnesses.<family>.enable.
+# shortcut: no cursor extra yet (its SDK needs a dirname fix + import check); cursor is CLI-only
+[project.optional-dependencies]
+antigravity = ["omnigent[antigravity]==0.27.0"]
+copilot = ["omnigent[copilot]==0.27.0"]

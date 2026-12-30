@@ -18,6 +18,12 @@
       inputs.uv2nix.follows = "uv2nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # hermes only. No nixpkgs follows: their hermes build is tied to their own nixpkgs pin.
+    llm-agents = {
+      url = "github:numtide/llm-agents.nix";
+      inputs.systems.follows = "systems";
+    };
+    systems.url = "github:nix-systems/default";
   };
 
   outputs =
@@ -27,11 +33,19 @@
       pyproject-nix,
       uv2nix,
       pyproject-build-systems,
+      llm-agents,
+      ...
     }:
     let
       inherit (nixpkgs) lib;
       system = "x86_64-linux"; # shortcut: x86_64-linux only (all owner hosts); add systems if a consumer needs one
       pkgs = nixpkgs.legacyPackages.${system};
+      # Only for this flake's own outputs (harness packages, the copilot pin); the module builds
+      # harnesses from the consumer's pkgs, under their own allowUnfree.
+      pkgsUnfree = import nixpkgs {
+        inherit system;
+        config.allowUnfree = true;
+      };
 
       workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
       pythonSet =
@@ -43,6 +57,19 @@
               # The SDK's bundled claude (~313 MiB) won't run on NixOS (stub-ld) and is only a
               # fallback when no `claude` is on PATH; users bring claude-code from nixpkgs.
               (final: prev: {
+                # Append the no-install overrides (patches/) to omnigent's own modules, so the daemon
+                # and server get them too; grep first so an upstream rename fails the build.
+                omnigent = prev.omnigent.overrideAttrs (old: {
+                  postInstall = (old.postInstall or "") + ''
+                    d=$out/${final.python.sitePackages}/omnigent/onboarding
+                    for f in harness_install extra_install; do
+                      for fn in $(grep -oP '^def \K\w+' ${./patches}/$f.py); do
+                        grep -q "^def $fn(" $d/$f.py || { echo "omnigent $f.$fn is gone"; exit 1; }
+                      done
+                      cat ${./patches}/$f.py >> $d/$f.py
+                    done
+                  '';
+                });
                 claude-agent-sdk = prev.claude-agent-sdk.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
                     rm $out/${final.python.sitePackages}/claude_agent_sdk/_bundled/claude
@@ -51,20 +78,42 @@
               })
             ]
           );
-      venv = pythonSet.mkVirtualEnv "omnigent-env" workspace.deps.default;
-
-      # Expose only the two CLIs. tmux goes first so it beats the tuios shim; the env defaults
-      # can be overridden by the user (`--set-default`).
-      omnigent =
+      # Expose only the two CLIs, through cli-shim.py (it removes what can't work on Nix). tmux
+      # goes first so it beats the tuios shim; the env defaults can be overridden (`--set-default`).
+      # extras: SDK harnesses to build in (pyproject optional-dependencies); copilot also needs
+      # the CLI its SDK drives, baked in because the host daemon drops COPILOT_CLI_PATH.
+      omnigent = lib.makeOverridable (
+        {
+          extras ? [ ],
+          copilot-cli ? (harnessPackages pkgsUnfree).copilot,
+        }:
+        let
+          set =
+            if lib.elem "copilot" extras then
+              pythonSet.overrideScope (
+                final: prev: {
+                  github-copilot-sdk = prev.github-copilot-sdk.overrideAttrs (old: {
+                    postInstall = (old.postInstall or "") + ''
+                      substituteInPlace $out/${final.python.sitePackages}/copilot/client.py \
+                        --replace-fail 'env_cli_path = lookup.get("COPILOT_CLI_PATH")' \
+                          'env_cli_path = lookup.get("COPILOT_CLI_PATH") or "${lib.getExe (copilot-cli)}"'
+                    '';
+                  });
+                }
+              )
+            else
+              pythonSet;
+          venv = set.mkVirtualEnv "omnigent-env" { omnigent-env = extras; };
+        in
         pkgs.runCommand "omnigent-${pythonSet.omnigent.version}"
           {
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            passthru = { inherit venv; };
+            passthru = { inherit venv extras; };
             meta.mainProgram = "omni";
           }
           ''
             for bin in omni omnigent; do
-              makeWrapper ${venv}/bin/$bin $out/bin/$bin \
+              makeWrapper ${venv}/bin/python $out/bin/$bin --add-flags "-P ${./cli-shim.py} $out/bin/$bin" \
                 --prefix PATH : ${
                   lib.makeBinPath [
                     pkgs.tmux
@@ -76,13 +125,25 @@
                 --set-default OMNIGENT_NO_UPDATE_CHECK 1 \
                 --set-default DO_NOT_TRACK 1
             done
-          '';
+          ''
+      ) { };
+      inherit (omnigent) venv;
+
+      # In-flake harnesses, built from the consumer's pkgs so their allowUnfree applies.
+      harnessPackages = pkgs: {
+        kimi = pkgs.callPackage ./pkgs/kimi-code.nix { };
+        jcode = pkgs.callPackage ./pkgs/jcode.nix { };
+        genie = pkgs.callPackage ./pkgs/genie.nix { };
+        copilot = pkgs.callPackage ./pkgs/copilot-cli.nix { };
+        hermes = llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.hermes-agent;
+      };
     in
     {
       packages.${system} = {
         inherit omnigent;
         default = omnigent;
-      };
+      }
+      // lib.mapAttrs' (_: p: lib.nameValuePair (lib.getName p) p) (harnessPackages pkgsUnfree);
 
       overlays.default = final: _prev: {
         omnigent = self.packages.${final.stdenv.hostPlatform.system}.omnigent;
@@ -92,7 +153,10 @@
         { lib, pkgs, ... }:
         {
           imports = [ ./module.nix ];
-          programs.omnigent.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.omnigent;
+          programs.omnigent = {
+            package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.omnigent;
+            harnesses = lib.mapAttrs (_: p: { package = lib.mkDefault p; }) (harnessPackages pkgs);
+          };
         };
 
       checks.${system} =
@@ -117,6 +181,76 @@
               }).config.system.checks;
         in
         {
+          # Module wiring, asserted at eval time (nothing is built): a failing case names itself.
+          module-wiring =
+            let
+              eval =
+                cfg:
+                (lib.nixosSystem {
+                  modules = [
+                    self.nixosModules.default
+                    {
+                      boot.isContainer = true;
+                      nixpkgs.hostPlatform = system;
+                      nixpkgs.config.allowUnfree = true;
+                      system.stateVersion = "26.11";
+                      users.users.alice.isNormalUser = true;
+                    }
+                    {
+                      programs.omnigent = {
+                        enable = true;
+                      }
+                      // cfg;
+                    }
+                  ];
+                }).config;
+              c = eval {
+                harnesses = lib.genAttrs [ "codex" "opencode" "antigravity" "kimi" ] (_: {
+                  enable = true;
+                });
+                service = {
+                  enable = true;
+                  users = [ "alice" ];
+                  startAtBoot = true;
+                };
+              };
+              names = map lib.getName c.environment.systemPackages;
+              omni = lib.findFirst (p: lib.getName p == "omnigent") null c.environment.systemPackages;
+              unit = c.systemd.user.services.omnigent;
+              env = c.environment.sessionVariables;
+              failedAssertions = cfg: lib.filter (a: !a.assertion) (eval cfg).assertions;
+              cases = {
+                "enabled harness binaries are installed" = lib.all (n: lib.elem n names) [
+                  "codex"
+                  "opencode"
+                  "antigravity-cli"
+                  "kimi-code"
+                ];
+                "disabled harnesses are not" = !(lib.elem "claude-code" names);
+                "SDK extra is built into omnigent" = omni.extras == [ "antigravity" ];
+                "opencode skips the version pin" =
+                  env.OMNIGENT_OPENCODE_SKIP_VERSION_CHECK == "1"
+                  && lib.hasInfix "OMNIGENT_OPENCODE_SKIP_VERSION_CHECK" env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
+                "opencode gets its own TMPDIR" =
+                  lib.hasInfix "opencode-tmp"
+                    (lib.findFirst (p: lib.getName p == "opencode") null c.environment.systemPackages).buildCommand;
+                "service runs host-service-entry" =
+                  lib.hasSuffix "/bin/omni host-service-entry --local" unit.serviceConfig.ExecStart;
+                "service only for listed users" = unit.unitConfig.ConditionUser == [ "|alice" ];
+                "service shares the session env" =
+                  unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
+                "startAtBoot lingers" = c.users.users.alice.linger == true;
+                "the valid config passes its assertions" = lib.all (a: a.assertion) c.assertions;
+                "web UI harness panel is on" = lib.hasInfix "harness_install" env.OMNIGENT_FEATURES;
+                "service needs users" = failedAssertions { service.enable = true; } != [ ];
+              };
+              failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
+            in
+            if failed == [ ] then
+              pkgs.runCommand "omnigent-module-wiring" { } "touch $out"
+            else
+              throw "module-wiring failed: ${lib.concatStringsSep "; " failed}";
+
           features-known = featureCheck [ "factory" ];
           # Grep for our own flag name, not upstream's wording, so a reworded error can't break CI.
           features-unknown = pkgs.runCommand "omnigent-features-unknown" { } ''
@@ -134,6 +268,28 @@
             mkdir shim && printf '#!/bin/sh\nexit 1\n' > shim/tmux && chmod +x shim/tmux
             setpath=$(grep -e '^PATH' -e '^export PATH' ${omnigent}/bin/omni)
             test "$(PATH=$PWD/shim; eval "$setpath"; command -v tmux)" = ${pkgs.tmux}/bin/tmux
+            # Commands that don't work on a Nix install are gone; the service entry point stays.
+            export HOME=$TMPDIR
+            help=$(${omnigent}/bin/omni --help)
+            # `!` doesn't trip errexit, so failures go through `if`.
+            # copilot and cursor are SDK harnesses; the base package has neither SDK.
+            for c in setup upgrade update uninstall doctor _internal copilot cursor; do
+              if printf '%s\n' "$help" | grep -qE "^  $c( |$)"; then echo "omni $c still listed"; exit 1; fi
+              if ${omnigent}/bin/omni $c --help >/dev/null; then echo "omni $c still runs"; exit 1; fi
+            done
+            hosthelp=$(${omnigent}/bin/omni host --help)
+            for c in enable disable; do
+              if printf '%s\n' "$hosthelp" | grep -qE "^  $c( |$)"; then echo "omni host $c still listed"; exit 1; fi
+            done
+            ${omnigent}/bin/omni host-service-entry --help
+            # Installers are gone in every process (the daemon never runs cli-shim.py).
+            ${venv}/bin/python -c '
+            from omnigent.onboarding import harness_install as h, extra_install as e
+            assert h.ui_installable_harnesses() == frozenset()
+            assert not h.try_install_harness_cli("anthropic").installed
+            assert "programs.omnigent.harnesses" in h.try_install_harness_cli("anthropic").reason
+            assert e.extra_install_command("copilot")[0] == "sh"
+            ' 
             touch $out
           '';
         };

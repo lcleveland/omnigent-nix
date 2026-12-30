@@ -1,0 +1,31 @@
+# Weekly PR bumping the in-flake harnesses Renovate can't (it can't recompute Nix hashes).
+# The copilot CLI is left out: it is pinned to what its SDK speaks.
+name: update-harnesses
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: cachix/install-nix-action@v32
+      - name: nix-update
+        run: |
+          for p in kimi-code jcode genie; do
+            nix run --inputs-from . nixpkgs#nix-update -- --flake "$p"
+          done
+      # PRs opened with GITHUB_TOKEN don't trigger CI, so ci-ok would never report; a token
+      # secret lets CI run on the PR.
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.UPDATE_HARNESSES_TOKEN }}
+          branch: update-harnesses
+          title: "Update in-flake harnesses"
+          commit-message: "Update in-flake harnesses (nix-update)"
+          body: "Weekly `nix-update` of kimi-code, jcode and genie. CI must pass before merging."

@@ -21,10 +21,17 @@ pins exactly one tested release; the version is the `omnigent==X` line in `pypro
 ```
 
 Run `omni`; it starts its own host daemon and local server (http://127.0.0.1:6767) and
-`omni stop` stops them. There is no systemd unit, and don't run `omni host enable`: the unit it
-writes points at a store path that breaks after an update and garbage collection.
+`omni stop` stops them, or turn on `programs.omnigent.service` to keep them running.
 
-Outputs: `packages.x86_64-linux.default`, `overlays.default` (`pkgs.omnigent`),
+Commands that can't work on a Nix install are removed from this build: `setup`, `upgrade`/`update`,
+`uninstall`, `doctor`, `host enable`/`disable` (the service option replaces them). Nothing in
+omnigent can install a harness: you enable it with `programs.omnigent.harnesses`, then set its key
+in the web UI under **Settings → Harnesses** (Claude, Codex and Pi keys; other harnesses use their
+own login or an env var). The module turns on omnigent's `harness_install` feature for that panel;
+its install actions are patched out at build time.
+
+Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses `kimi-code`,
+`jcode`, `genie`, `github-copilot-cli`, `hermes-agent`), `overlays.default` (`pkgs.omnigent`),
 `nixosModules.default`, `checks`, `formatter`.
 
 ## Options
@@ -34,12 +41,17 @@ Outputs: `packages.x86_64-linux.default`, `overlays.default` (`pkgs.omnigent`),
   They are validated against the packaged release when you rebuild, so a flag an update removed
   fails `nixos-rebuild` instead of omnigent's startup. Changes apply after you log in again.
   Exporting `OMNIGENT_FEATURES` by hand overrides this and restarts the daemon.
+- `programs.omnigent.harnesses.<family>.{enable,package}`: see [Harnesses](#harnesses).
+- `programs.omnigent.service.{enable,users,startAtBoot}`: a systemd user service running
+  `omni host-service-entry --local` for the listed `users` (required). It starts at login, or at
+  boot with `startAtBoot = true` (enables linger for those users; keyring keys can't be read until
+  they log in). A rebuild that changes omnigent restarts it; harness toggles reach it without one.
+  A hand-run `omni` uses the service's daemon.
 - `programs.omnigent.persistedHomePaths` (read-only): `[ ".omnigent" "omnigent-projects" ]`.
 
 The `omni`/`omnigent` wrappers default the update check and telemetry to off
 (`OMNIGENT_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`, only for omnigent; export them to override).
-`omni upgrade` refuses on this install; update by bumping the flake. A running daemon keeps the
-flags and `PATH` it started with until `omni stop`. tiktoken caches its encoding in `/tmp`, so
+Update by bumping the flake. A running daemon keeps the flags it started with until `omni stop`. tiktoken caches its encoding in `/tmp`, so
 on a tmpfs root it is downloaded again after each reboot (first use offline fails); don't point
 `TIKTOKEN_CACHE_DIR` into the Nix store.
 
@@ -72,17 +84,61 @@ from the desktop and the reverse.
 
 ## Harnesses
 
-omnigent finds harness CLIs (claude, codex, opencode, pi, `cursor-agent`, ...) only on `PATH`;
-install them in your user or system profile. The `OMNIGENT_*_PATH` variables don't make a
-harness show as available. opencode must be 2.0.x (>= 2.0.18). A running daemon keeps the `PATH`
-it started with until `omni stop`. The package puts nixpkgs tmux, git, uv and bubblewrap first
-on `PATH` (tuios's tmux shim fails omnigent's tmux check). The SDK's bundled `claude` binary is
-removed (it doesn't run on NixOS); use `claude-code` from nixpkgs.
+Turn on any harness omnigent supports; its binary goes on the system `PATH` and, for SDK
+harnesses, its SDK is built into omnigent. Unfree ones need your `allowUnfree` (nothing is
+allow-listed for you).
+
+```nix
+programs.omnigent.harnesses = {
+  claude.enable = true;
+  opencode.enable = true;
+};
+```
+
+| family | package (default) | binary |
+|---|---|---|
+| claude | nixpkgs `claude-code` (unfree) | `claude` |
+| codex | nixpkgs `codex` | `codex` |
+| pi | nixpkgs `pi-coding-agent` | `pi` |
+| opencode | nixpkgs `opencode` | `opencode` |
+| qwen | nixpkgs `qwen-code` | `qwen` |
+| goose | nixpkgs `goose-cli` | `goose` |
+| kimi | this flake, `kimi-code` | `kimi` |
+| hermes | llm-agents.nix `hermes-agent` | `hermes` |
+| cursor | nixpkgs `cursor-cli` (unfree; CLI only, no SDK yet) | `cursor-agent` |
+| kiro | nixpkgs `kiro-cli` (unfree) | `kiro-cli` |
+| antigravity | nixpkgs `antigravity-cli` (unfree) + SDK | `agy` |
+| devin | nixpkgs `devin-cli` (unfree) | `devin` |
+| genie | this flake, `genie` (unfree) | `genie` |
+| grok | nixpkgs `grok-build` (unfree) | `grok` |
+| jcode | this flake, `jcode` | `jcode` |
+| copilot | this flake, `github-copilot-cli` 1.0.112 (unfree) + SDK | `copilot` |
+
+This flake doesn't persist harness state (for example `~/.claude`, `~/.codex`, `~/.hermes`); add
+the directories of the harnesses you use to your impermanence list.
+Changing `harnesses.<family>.package` keeps the toggle's wiring (copilot's SDK uses that CLI).
+
+First-run notes:
+- antigravity needs `GEMINI_API_KEY` or one run of `agy` to log in.
+- goose and qwen need a provider configured in their own config first.
+- API keys exported as env vars only reach harnesses if named in `OMNIGENT_RUNNER_ENV_PASSTHROUGH`
+  (comma list); keys saved through omnigent's config are unaffected.
+- cursor-cli also installs a generic `agent` binary.
+- opencode: nixpkgs' 2.x is newer than omnigent's pin; the module sets
+  `OMNIGENT_OPENCODE_SKIP_VERSION_CHECK=1` and adds it to `OMNIGENT_RUNNER_ENV_PASSTHROUGH` (if you
+  set that yourself, include it). Its wrapper gives it a `TMPDIR` under `$XDG_RUNTIME_DIR`, because
+  it runs a library it unpacks there and `/tmp` may be noexec.
+
+The package puts nixpkgs tmux, git, uv and bubblewrap first on `PATH` (tuios's tmux shim fails
+omnigent's tmux check). The SDK's bundled `claude` binary is removed (it doesn't run on NixOS).
 
 ## Updating
 
-Renovate (pep621 manager) opens a PR for each final omnigent release, updating the pin and
-`uv.lock`; nightlies are skipped and nothing auto-merges. Read the `[Breaking]` entries in the
+Renovate opens a PR for each final omnigent release (pin and `uv.lock`) and a weekly
+`flake.lock` refresh (nixpkgs harnesses, hermes via llm-agents); nightlies are skipped and nothing
+auto-merges. A weekly workflow runs `nix-update` on kimi-code, jcode and genie and opens one PR
+(it needs an `UPDATE_HARNESSES_TOKEN` secret, a token that can push branches and open pull requests,
+so CI runs on its PR). Read the `[Breaking]` entries in the
 [CHANGELOG](https://github.com/omnigent-ai/omnigent/blob/main/CHANGELOG.md), let CI pass, merge.
 If the PR's lock is stale (CI's `uv lock --check` fails), relock:
 
