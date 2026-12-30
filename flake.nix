@@ -488,7 +488,7 @@
             if grep -rlF 'omni setup' $ui; then echo "web UI still mentions omni setup"; exit 1; fi
             grep -rqF 'programs.omnigent.harnesses.<family>.enable' $ui
             # Ours (#42): the raw settings editor ships in the bundle.
-            grep -rqF 'Nix defaults unavailable' $ui
+            grep -rqF 'Nix defaults: ' $ui
             grep -rqE '/harnesses/.\{[^}]*\}/settings' $ui
             # Installers are gone in every process (the daemon never runs cli-shim.py).
             ${venv}/bin/python -c '
@@ -647,6 +647,15 @@
                 raise AssertionError(f"expected {status}")
             def file(fam, fid): return next(f for f in hs.FAMILIES[fam].files if f.id == fid)
             def read(fam, fid): return {x["id"]: x for x in hs.run_op("read", fam)["files"]}[fid]
+            # Every harness CLI is a fake on PATH except jcode's, which reads as not installed.
+            from omnigent.onboarding.harness_install import _all_harness_install
+            fake = Path("hs-bin").resolve()
+            fake.mkdir()
+            for key, spec in _all_harness_install().items():
+                if key != "jcode":
+                    (fake / spec.binary).write_text("#!/bin/sh\n")
+                    (fake / spec.binary).chmod(0o755)
+            os.environ["PATH"] = str(fake)
 
             # Redact/restore round trip per format keeps comments and the stored secrets.
             cases = {
@@ -781,6 +790,10 @@
             r = client.put("/v1/hosts/h/harnesses/kimi/settings/mcp", json={"text": "{", "base_hash": "x"})
             assert r.status_code == 422 and r.json()["detail"]["line"] == 1, r.text
             assert client.get("/v1/hosts/h/harnesses/nope/settings").status_code == 404
+            # A harness whose CLI isn't installed has no settings to edit; one whose CLI is present does.
+            assert client.get("/v1/hosts/h/harnesses/jcode/settings").status_code == 404
+            err(404, hs.run_op, "read", "jcode")
+            assert client.get("/v1/hosts/h/harnesses/grok/settings").json()["files"]
             print("harness settings checks passed")
             EOF
             touch $out
