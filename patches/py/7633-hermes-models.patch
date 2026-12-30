@@ -1,12 +1,12 @@
 omnigent-ai/omnigent#7633 (Python half): Hermes launch model picker; the pick and reasoning level travel as --model / --reasoning.
-Rebased onto v0.27.0 + #16043 + #18051: the connect.py branch moved next to the copilot one. Tests dropped. Ours on top: a catalog id's provider prefix goes out as --provider instead of being dropped.
+Rebased onto v0.27.0 + #16043 + #18051: the connect.py branch moved next to the copilot one. Tests dropped. Ours on top: a catalog id's provider prefix goes out as --provider instead of being dropped. And with no cached catalog, hermes's in-repo snapshot for its resolved provider fills in.
 
 diff --git a/omnigent/harnesses/hermes_native/models.py b/omnigent/harnesses/hermes_native/models.py
 new file mode 100644
 index 0000000..7c6fc93
 --- /dev/null
 +++ b/omnigent/harnesses/hermes_native/models.py
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,209 @@
 +"""Pre-launch model options for the native Hermes harness.
 +
 +Renders the launch-time picker catalog for a host's Hermes Agent: the default
@@ -15,12 +15,19 @@ index 0000000..7c6fc93
 +(``~/.hermes/cache/model_catalog.json`` — the same file ``hermes model``
 +maintains) when present. Models from the catalog are qualified
 +``<provider>/<model_id>``; the configured default is surfaced first.
++
++Ours: with no cached catalog, Hermes' own in-repo snapshot for the provider it
++resolves (config, env keys, ``auth.json``) fills in, read offline with Hermes'
++interpreter. No resolvable provider lists nothing.
 +"""
 +
 +from __future__ import annotations
 +
 +import json
 +import os
++import re
++import shutil
++import subprocess
 +from pathlib import Path
 +from typing import Any
 +
@@ -53,6 +60,50 @@ index 0000000..7c6fc93
 +    return loaded if isinstance(loaded, dict) else None
 +
 +
++# Run by Hermes' interpreter: its offline snapshot for the provider it would use.
++_SNAPSHOT = """
++import json
++from hermes_cli.auth import resolve_provider
++from hermes_cli.models import get_default_model_for_provider, static_catalog
++from hermes_cli.models_catalog_static import OPENROUTER_MODELS
++p = resolve_provider()
++ids = [m for m, _ in OPENROUTER_MODELS] if p == "openrouter" else static_catalog(p)
++print(json.dumps({"provider": p, "models": ids, "default": get_default_model_for_provider(p)}))
++"""
++
++
++def _hermes_snapshot(home: Path) -> dict[str, Any] | None:
++    """Hermes' snapshot for its resolved provider, or None when it resolves none."""
++    path = shutil.which("hermes")
++    for _ in range(3):  # a Nix wrapper execs the real python script
++        if path is None:
++            return None
++        text = Path(path).read_text(errors="replace")
++        if "python" in text.partition("\n")[0]:
++            break
++        found = re.search(r'^exec "([^"]+)"', text, re.M)
++        path = found and found.group(1)
++    else:
++        return None
++    shebang, _, body = text.partition("\n")
++    if "from hermes_cli" not in body:
++        return None
++    prelude = body.split("from hermes_cli", 1)[0]  # the script's own sys.path setup
++    try:
++        out = subprocess.run(
++            [*shebang[2:].split(), "-I", "-c", prelude + _SNAPSHOT],
++            env={**os.environ, "HERMES_HOME": str(home)},
++            capture_output=True,
++            text=True,
++            timeout=30,
++            check=True,
++        ).stdout
++        snap = json.loads(out.strip().splitlines()[-1])
++    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
++        return None
++    return snap if isinstance(snap, dict) else None
++
++
 +def hermes_native_model_options(
 +    *,
 +    hermes_home: Path | None = None,
@@ -61,8 +112,8 @@ index 0000000..7c6fc93
 +
 +    The configured default (``model.default`` under ``model.provider``) is
 +    always present and marked ``default``; Hermes' cached picker catalog adds
-+    the models ``hermes model`` itself would offer. An absent config or
-+    catalog yields an empty list (the picker falls back to no selection).
++    the models ``hermes model`` itself would offer, else Hermes' snapshot for
++    its resolved provider. No provider yields an empty list.
 +    """
 +    home = hermes_home_path(hermes_home)
 +    config = _load_yaml(home / "config.yaml")
@@ -107,6 +158,17 @@ index 0000000..7c6fc93
 +                        "model": qualified,
 +                        "displayName": model_id,
 +                    }
++    else:
++        snap = _hermes_snapshot(home) or {}
++        provider = str(snap.get("provider") or "")
++        has_default = bool(options)
++        for model_id in snap.get("models") or []:
++            qualified = f"{provider}/{model_id}"
++            options.setdefault(
++                qualified, {"id": qualified, "model": qualified, "displayName": model_id}
++            )
++            if model_id == snap.get("default") and not has_default:
++                options[qualified]["default"] = True
 +
 +    return [options[key] for key in sorted(options)]
 +
