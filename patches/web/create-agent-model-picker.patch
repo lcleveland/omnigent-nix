@@ -12,17 +12,20 @@ models from the first online host's model-options (useHostModelOptions), still a
  import {
    Select,
    SelectContent,
-@@ -393,6 +394,9 @@
+@@ -393,6 +394,12 @@
    updateMCPEntry,
    nameInvalid,
  }: ReturnType<typeof useAgentFormFields>) {
 +  // Suggest models from the first online host, as project settings do; no catalog leaves a plain input.
++  // Ids like hermes/codex list nothing; their -native lists do (hermes's custom/ is a picker prefix).
 +  const hostId = useHosts().data?.find((h) => h.status === "online")?.host_id ?? null;
-+  const models = useHostModelOptions(hostId, harness, true, { poll: false }).data ?? [];
++  const own = useHostModelOptions(hostId, harness, true, { poll: false }).data ?? [];
++  const native = useHostModelOptions(hostId, `${harness}-native`, true, { poll: false }).data ?? [];
++  const models = own.length > 0 ? own : native.map((m) => ({ ...m, id: m.id.replace(/^custom\//, "") }));
    return (
      <>
        {/* Name */}
-@@ -486,8 +490,16 @@
+@@ -486,8 +493,16 @@
            aria-required
            value={model}
            onChange={(e) => setModel(e.target.value)}
@@ -42,7 +45,7 @@ models from the first online host's model-options (useHostModelOptions), still a
        {/* Instructions / System Prompt */}
 --- a/web/src/shell/CreateAgentModelPicker.test.tsx
 +++ b/web/src/shell/CreateAgentModelPicker.test.tsx
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,54 @@
 +import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 +import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 +import { afterEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +53,7 @@ models from the first online host's model-options (useHostModelOptions), still a
 +import { CreateAgentDialog } from "./CreateAgentDialog";
 +
 +const MODELS: Record<string, { id: string; displayName?: string; isDefault?: boolean }[]> = {
-+  "hermes-native": [{ id: "qwen3:8b", isDefault: true }, { id: "llama3.2" }],
++  "hermes-native": [{ id: "custom/qwen3:8b", isDefault: true }, { id: "custom/llama3.2" }],
 +  "goose-native": [{ id: "gemma3:4b" }],
 +};
 +vi.mock("@/hooks/useHosts", () => ({
@@ -60,8 +63,8 @@ models from the first online host's model-options (useHostModelOptions), still a
 +  }),
 +}));
 +vi.mock("@/lib/agentLabels", () => ({
-+  BRAIN_HARNESS_LABELS: { "hermes-native": "Hermes", "goose-native": "Goose", pi: "Pi" },
-+  useBrainHarnessLabels: () => ({ "hermes-native": "Hermes", "goose-native": "Goose", pi: "Pi" }),
++  BRAIN_HARNESS_LABELS: { hermes: "Hermes", "goose-native": "Goose", pi: "Pi" },
++  useBrainHarnessLabels: () => ({ hermes: "Hermes", "goose-native": "Goose", pi: "Pi" }),
 +}));
 +
 +afterEach(cleanup);
@@ -81,6 +84,7 @@ models from the first online host's model-options (useHostModelOptions), still a
 +        <CreateAgentDialog open onOpenChange={vi.fn()} onCreate={vi.fn()} />
 +      </QueryClientProvider>,
 +    );
++    // hermes lists nothing itself; its -native list fills in, custom/ dropped.
 +    expect(suggestions()).toEqual(["qwen3:8b", "llama3.2"]);
 +    expect(model()).toHaveAttribute("placeholder", "qwen3:8b");
 +
