@@ -551,6 +551,8 @@
                 ("codex", "config"): '# keep\nmodel = "m"\n[mcp_servers.s]\ncommand = "x"\nenv = { TOKEN = "sk-toml" } # c\n',
                 ("devin", "config"): '{\n  // keep\n  "proxy": {"url": "http://u:sk-jsonc@h"},\n  "agent": {"model": "m"},\n}\n',
                 ("claude", "settings"): '{"env": {"K": "sk-json"}, "model": "m", "x": "keep"}\n',
+              # qwen strips comments before JSON.parse, so a commented file must still save.
+              ("qwen", "settings"): '{\n  // keep\n  "security": {"auth": {"apiKey": "sk-qwen"}}\n}\n',
                 ("hermes", "config"): '# keep\nbase: &b {api_key: sk-anchor}\nmodel:\n  api_key: sk-yaml  # c\n  default: m\nproviders:\n  p:\n    <<: *b\n  q:\n    api_key: |\n      sk-block\n    url: u\n',
                 ("hermes", "env"): '# keep\nOPENAI_API_KEY=sk-env\nexport B="sk-q"\n',
             }

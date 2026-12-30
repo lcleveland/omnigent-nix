@@ -187,7 +187,7 @@ index e66bf49..951f09e 100644
          case HostFrameKind.MCP_SERVERS_RESULT:
 diff --git a/omnigent/host/harness_settings.py b/omnigent/host/harness_settings.py
 new file mode 100644
-index 0000000..c8d3402
+index 0000000..367cbd3
 --- /dev/null
 +++ b/omnigent/host/harness_settings.py
 @@ -0,0 +1,999 @@
@@ -445,7 +445,7 @@ index 0000000..c8d3402
 +            File(
 +                "settings",
 +                lambda: _home("QWEN_HOME", ".qwen") / "settings.json",
-+                "json",
++                "jsonc",  # qwen reads it through strip-json-comments
 +                (
 +                    "security.auth.apiKey",
 +                    "experimental.liveVoice.apiKey",
