@@ -1,5 +1,61 @@
-Ours, not yet upstream (web half): list goose, qwen and kimi models in the new-chat picker over #18051's hostModels path.
+Ours, not yet upstream (web half): goose, qwen and kimi in the new-chat picker over #18051's hostModels path, and a
+live in-session picker for goose and qwen.
 
+diff --git a/web/src/components/composer/SessionHarnessPicker.tsx b/web/src/components/composer/SessionHarnessPicker.tsx
+index 20fbc88..aeebc07 100644
+--- a/web/src/components/composer/SessionHarnessPicker.tsx
++++ b/web/src/components/composer/SessionHarnessPicker.tsx
+@@ -717,6 +717,7 @@ function useResolvedComposerModel(
+     modelPickerKind === "codex" ||
+     modelPickerKind === "cursor" ||
+     modelPickerKind === "kiro" ||
++    modelPickerKind === "pane" ||
+     modelPickerKind === "pi" ||
+     modelPickerKind === "opencode" ||
+     modelPickerKind === "devin" ||
+@@ -747,7 +748,7 @@ function useResolvedComposerModel(
+   const effectiveModel = sessionModelSeeded
+     ? (sessionModelOverride ?? llmModel)
+     : nativeVendorOwnsModel
+-      ? modelPickerKind === "cursor" || modelPickerKind === "kiro"
++      ? modelPickerKind === "cursor" || modelPickerKind === "kiro" || modelPickerKind === "pane"
+         ? sessionModelOverride
+         : modelPickerKind === "opencode" || modelPickerKind === "pi" || modelPickerKind === "devin"
+           ? (sessionModelOverride ?? llmModel)
+diff --git a/web/src/lib/composerCapabilities.ts b/web/src/lib/composerCapabilities.ts
+index 5c9da17..405ff7c 100644
+--- a/web/src/lib/composerCapabilities.ts
++++ b/web/src/lib/composerCapabilities.ts
+@@ -21,7 +21,16 @@ const PI_NATIVE_EFFORT_LEVELS = [
+ ] as const;
+ 
+ export type NativeModelPickerKind =
+-  "claude" | "codex" | "cursor" | "kiro" | "opencode" | "pi" | "devin" | "acp" | "configured";
++  | "claude"
++  | "codex"
++  | "cursor"
++  | "kiro"
++  | "pane"
++  | "opencode"
++  | "pi"
++  | "devin"
++  | "acp"
++  | "configured";
+ 
+ /** Preserve inherited effort; clear an explicit choice that the new model cannot use. */
+ export function effortAfterModelChange(
+@@ -133,6 +142,11 @@ export function modelPickerKindForConv(
+       // cursor/opencode there is no terminal->web model mirror, so the picker
+       // reflects the pre-launch ``model_override`` selection.
+       return "kiro";
++    case "goose-native-ui":
++    case "qwen-native-ui":
++      // Like kiro, plus a live switch: the runner types `/model <id>` into the
++      // idle TUI. No reset: the pane can't go back to "the configured default".
++      return "pane";
+     case "opencode-native-ui":
+       // Like cursor: a vendor-owns-model wrapper that mirrors its live TUI
+       // model into the session ``model_override`` (the forwarder's terminal→web
 diff --git a/web/src/lib/nativeCodingAgents.ts b/web/src/lib/nativeCodingAgents.ts
 index dbf3236..221bcc6 100644
 --- a/web/src/lib/nativeCodingAgents.ts

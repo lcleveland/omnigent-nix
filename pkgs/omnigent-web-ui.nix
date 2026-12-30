@@ -27,6 +27,7 @@ stdenvNoCC.mkDerivation (f: {
     ../patches/web/7502-opencode-models.patch
     ../patches/web/kiro-launch-models.patch
     ../patches/web/config-launch-models.patch
+    ../patches/web/copilot-session-models.patch
   ];
   pnpmWorkspaces = [ "web" ];
   pnpmDeps = fetchPnpmDeps {

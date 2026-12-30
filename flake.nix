@@ -79,8 +79,11 @@
         ./patches/py/7502-opencode-models.patch
         # Ours, not upstream yet: kiro launch model picker. Web half in patches/web/.
         ./patches/py/kiro-launch-models.patch
-        # Ours, not upstream yet: goose, qwen and kimi launch model pickers. Web half in patches/web/.
+        # Ours, not upstream yet: goose, qwen and kimi model pickers (goose and qwen also switch
+        # live). Web half in patches/web/.
         ./patches/py/config-launch-models.patch
+        # Ours, not upstream yet: in-session model picker for Copilot. Web half in patches/web/.
+        ./patches/py/copilot-session-models.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -446,6 +449,28 @@
             import omnigent.runner.native.orchestration as o
             assert "GOOSE_MODEL" in inspect.getsource(o._auto_create_goose_terminal)
             assert all("with_model_flag" in inspect.getsource(f) for f in [o._auto_create_qwen_terminal, o._auto_create_kimi_terminal])
+            # Ours: goose and qwen switch live by typing /model into the idle TUI; kimi opens a dialog, so it stays launch-only.
+            import omnigent.runner.app as ra, omnigent.runner.model_option_routes as mr
+            assert all(f"\"{h}\"" in inspect.getsource(x) for h in ["goose-native", "qwen-native"] for x in [ra, mr])
+            assert set(m.PANE_MODEL_SWITCH) == {"goose-native", "qwen-native"}
+            assert m.PANE_MODEL_SWITCH["goose-native"][1]("> Enter to send · Ctrl+J newline")
+            import types, omnigent.harnesses.qwen_native.bridge as qb
+            qb.read_tmux_info = lambda d: {"socket_path": "s", "tmux_target": "t"}
+            pane = ["  >   Type your message or @path/to/file\n"]
+            def fake_tmux(cmd, **kw):
+                if cmd[-1] == "Enter": pane.append("Model: q1\n")
+                return types.SimpleNamespace(stdout="".join(pane))
+            m.subprocess = types.SimpleNamespace(run=fake_tmux)
+            m.switch_model_in_pane("qwen-native", "c", "q1")
+            pane.append(".. (3s · esc to cancel)\n")
+            try:
+                m.switch_model_in_pane("qwen-native", "c", "q1")
+                raise AssertionError("typed /model into a busy qwen")
+            except RuntimeError:
+                pass
+            # Ours: Copilot sessions get the in-session picker; the next turn takes the pick.
+            from omnigent.server.routes._sessions.orchestration import _fetch_model_options
+            assert "copilot_model_listing" in inspect.getsource(mr) and "\"copilot\"" in inspect.getsource(_fetch_model_options)
             '
             touch $out
           '';
