@@ -123,6 +123,11 @@ First-run notes:
 - goose and qwen need a provider configured in their own config first.
 - API keys exported as env vars only reach harnesses if named in `OMNIGENT_RUNNER_ENV_PASSTHROUGH`
   (comma list); keys saved through omnigent's config are unaffected.
+- codex with no login or key: if a local Ollama is running, omnigent routes Codex to it and shows
+  it as "Signed in". The model menu still lists Codex's built-in OpenAI models, and Ollama rejects
+  them (`model ... not found`). While Ollama counts as Codex's credential, the Codex page shows no
+  key button either. To add an OpenAI key, stop Ollama, reload **Settings → Harnesses → Codex**,
+  use Set up, then start Ollama again (#32).
 - cursor-cli also installs a generic `agent` binary.
 - opencode: nixpkgs' 2.x is newer than omnigent's pin; the module sets
   `OMNIGENT_OPENCODE_SKIP_VERSION_CHECK=1` and adds it to `OMNIGENT_RUNNER_ENV_PASSTHROUGH` (if you
