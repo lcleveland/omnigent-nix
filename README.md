@@ -153,11 +153,14 @@ under `/run/secrets` stay hidden).
 
 Renovate opens a PR for each final omnigent release (pin and `uv.lock`) and a weekly
 `flake.lock` refresh (nixpkgs harnesses, hermes via llm-agents); nightlies are skipped and nothing
-auto-merges. A weekly workflow runs `nix-update` on kimi-code, jcode and genie and opens one PR
+auto-merges. A weekly workflow runs `nix-update` on kimi-code, jcode, genie and the web UI and opens one PR
 (it needs an `UPDATE_HARNESSES_TOKEN` secret, a token that can push branches and open pull requests,
 so CI runs on its PR). Read the `[Breaking]` entries in the
 [CHANGELOG](https://github.com/omnigent-ai/omnigent/blob/main/CHANGELOG.md), let CI pass, merge.
-If the PR's lock is stale (CI's `uv lock --check` fails), relock:
+The web UI is built from omnigent's source (so UI features can ship as patches); each host
+fetches its ~815 MiB of npm deps at build time, about 45 s. A Renovate omnigent bump fails
+the build until the UI matches; run `nix run nixpkgs#nix-update -- --flake omnigent-web-ui --version <new version>`
+on the PR branch. If the PR's lock is stale (CI's `uv lock --check` fails), relock:
 
 ```sh
 nix shell nixpkgs#uv nixpkgs#python313 -c uv lock --upgrade-package omnigent --python-preference only-system

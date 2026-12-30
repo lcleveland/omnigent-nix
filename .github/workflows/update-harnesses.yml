@@ -20,6 +20,9 @@ jobs:
           for p in kimi-code jcode genie; do
             nix run --inputs-from . nixpkgs#nix-update -- --flake "$p"
           done
+          # The UI must match the omnigent in uv.lock, not upstream's latest release.
+          v=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("uv.lock", "rb"))["package"] if p["name"] == "omnigent"))')
+          nix run --inputs-from . nixpkgs#nix-update -- --flake omnigent-web-ui --version "$v"
       # PRs opened with GITHUB_TOKEN don't trigger CI, so ci-ok would never report; a token
       # secret lets CI run on the PR.
       - uses: peter-evans/create-pull-request@v7
@@ -28,4 +31,4 @@ jobs:
           branch: update-harnesses
           title: "Update in-flake harnesses"
           commit-message: "Update in-flake harnesses (nix-update)"
-          body: "Weekly `nix-update` of kimi-code, jcode and genie. CI must pass before merging."
+          body: "Weekly `nix-update` of kimi-code, jcode, genie and omnigent's web UI (it must match the omnigent version in uv.lock). CI must pass before merging."
