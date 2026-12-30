@@ -94,6 +94,9 @@
         # Ours, future upstream PR: hermes and opencode sessions get every user key but the ones
         # the session owns; governed kimi widens its allowlist (#48).
         ./patches/py/session-home-keys.patch
+        # Ours, omnigent-ai/omnigent#17533 upstream: Codex on a local provider (Ollama) lists that
+        # provider's models, not the OpenAI catalogue (#32).
+        ./patches/py/codex-local-models.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -587,6 +590,49 @@
             assert rows and all(r["id"].startswith("openrouter/") for r in rows), rows
             assert [r["id"] for r in rows if r.get("default")] == ["openrouter/z-ai/glm-5.3"], rows
             '
+            # Ours (#32): Codex routed to a local provider lists that provider's models (New Chat,
+            # the launch pick check, the in-session list); other providers keep Codex's catalogue.
+            mkdir codex-local
+            HOME=$PWD/codex-local OMNIGENT_CONFIG_HOME=$PWD/codex-local ${venv}/bin/python -W ignore - <<'EOF'
+            import asyncio, inspect, json, os, socket, threading
+            from http.server import BaseHTTPRequestHandler, HTTPServer
+            from pathlib import Path
+            class Models(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    self.send_response(200 if self.path == "/v1/models" else 404); self.end_headers()
+                    self.wfile.write(json.dumps({"data": [{"id": "local-a"}, {"id": "local-b"}]}).encode())
+                def log_message(self, *a): pass
+            srv = HTTPServer(("127.0.0.1", 0), Models)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0)); closed = s.getsockname()[1]
+            from omnigent.harnesses.codex_native import app_server as a
+            from omnigent.models.codex_model_vocabulary import codex_reachable_model_slug
+            async def openai_probe(**kw): return [{"id": "gpt-x", "model": "gpt-x", "isDefault": True}]
+            a.probe_codex_model_options = openai_probe
+            def provider(kind, port):
+                Path(os.environ["OMNIGENT_CONFIG_HOME"], "config.yaml").write_text(f"providers:\n  p:\n    kind: {kind}\n    default: true\n    openai:\n      base_url: http://127.0.0.1:{port}/v1\n      api_key: x\n")
+                return a.resolve_native_codex_launch(model=None)
+            launch = provider("local", srv.server_port)
+            rows = asyncio.run(a.codex_launch_catalog(launch=launch))
+            assert [(r["id"], r.get("isDefault")) for r in rows] == [("local-a", True), ("local-b", None)], rows
+            assert [r["id"] for r in asyncio.run(a.codex_launch_models(launch=launch)).rows] == ["local-a", "local-b"]
+            # The pick reaches the session as its model.
+            assert codex_reachable_model_slug("local-b", rows) == "local-b"
+            assert "model=\"local-b\"" in a.resolve_native_codex_launch(model="local-b").config_overrides
+            # Unreachable is unavailable, never the OpenAI list.
+            launch = provider("local", closed)
+            assert asyncio.run(a.codex_launch_catalog(launch=launch)) is None
+            assert asyncio.run(a.codex_launch_models(launch=launch)) is None
+            # A key provider and a real OpenAI login keep Codex's own catalogue.
+            launch = provider("key", srv.server_port)
+            assert launch.local_base_url is None
+            assert [r["id"] for r in asyncio.run(a.codex_launch_catalog(launch=launch))] == ["gpt-x"]
+            launch = a.NativeCodexLaunch(config_overrides=["model_provider=\"openai\""], model=None, profile=None)
+            assert [r["id"] for r in asyncio.run(a.codex_launch_catalog(launch=launch))] == ["gpt-x"]
+            import omnigent.runner.native_controls as nc
+            assert "local_codex_model_options" in inspect.getsource(nc)
+            EOF
             # Harness defaults (ours): a defaults file sits under the user file in the real session
             # builders. User key wins, Nix-only key present, lists replaced.
             mkdir -p defaults user/devin user/opencode user/kimi $HOME/.hermes
