@@ -45,7 +45,7 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
 - `programs.omnigent.service.{enable,users,startAtBoot}`: a systemd user service running
   `omni host-service-entry --local` for the listed `users` (required). It starts at login, or at
   boot with `startAtBoot = true` (enables linger for those users; keyring keys can't be read until
-  they log in). A rebuild that changes omnigent restarts it; harness toggles reach it without one.
+  they log in). A rebuild that changes omnigent or the enabled harnesses restarts it, ending any running turns.
   A hand-run `omni` uses the service's daemon.
 - `programs.omnigent.persistedHomePaths` (read-only): `[ ".omnigent" "omnigent-projects" ]`.
 

@@ -78,6 +78,9 @@ let
     OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
   };
   sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
+  enabledHarnesses = map (f: if f == "opencode" then opencode else h.${f}.package) (
+    lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs)
+  );
 in
 {
   options.programs.omnigent = {
@@ -145,12 +148,7 @@ in
       }
     ];
 
-    environment.systemPackages = [
-      finalPackage
-    ]
-    ++ map (f: if f == "opencode" then opencode else h.${f}.package) (
-      lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs)
-    );
+    environment.systemPackages = [ finalPackage ] ++ enabledHarnesses;
     # Every login gets the same flags (PAM).
     environment.sessionVariables = env;
 
@@ -168,13 +166,15 @@ in
     systemd.user.services.omnigent = lib.mkIf cfg.service.enable {
       description = "omnigent host and local server";
       wantedBy = [ "default.target" ];
-      # The system profile, not store paths, so harness toggles reach it without a restart.
+      # The system profile, so sessions find whatever harnesses the profile holds.
       path = [
         "/run/wrappers"
         "/etc/profiles/per-user/%u"
         "/run/current-system/sw"
       ];
       environment = sessionEnv;
+      # A switch that adds, drops or bumps a harness restarts the service, so it sees the change.
+      restartTriggers = enabledHarnesses;
       unitConfig.ConditionUser = map (u: "|${u}") cfg.service.users;
       serviceConfig = {
         ExecStart = "${finalPackage}/bin/omni host-service-entry --local";

@@ -236,6 +236,13 @@
                     (lib.findFirst (p: lib.getName p == "opencode") null c.environment.systemPackages).buildCommand;
                 "service runs host-service-entry" =
                   lib.hasSuffix "/bin/omni host-service-entry --local" unit.serviceConfig.ExecStart;
+                "harness changes restart the service" =
+                  lib.sort lib.lessThan (map lib.getName unit.restartTriggers) == [
+                    "antigravity-cli"
+                    "codex"
+                    "kimi-code"
+                    "opencode"
+                  ];
                 "service only for listed users" = unit.unitConfig.ConditionUser == [ "|alice" ];
                 "service shares the session env" =
                   unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
