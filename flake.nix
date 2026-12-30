@@ -67,14 +67,18 @@
           ];
           hash = "sha256-/HspPuAj1FtpFlGOTFw8CPpT979XzK0biaDOp+6plk4=";
         })
-        # Ours, not upstream yet: jcode forwards the model the way #18051 does grok.
-        # shortcut: the host has no jcode model list, so New Chat gets "unsupported"; add a jcode
-        # branch to _handle_model_options if upstream takes this.
+        # Ours, not upstream yet: jcode forwards the model the way #18051 does grok, and the host
+        # lists jcode's models for New Chat.
         ./patches/py/jcode-acp-model.patch
         # omnigent-ai/omnigent#7633: hermes launch model picker, vendored because its connect.py
         # hunk only applies with fuzz, plus ours: the pick's provider goes out as --provider.
         # Web half in patches/web/.
         ./patches/py/7633-hermes-models.patch
+        # omnigent-ai/omnigent#7502: opencode launch model picker, reworked because the PR calls a
+        # lister v0.27.0 lacks. Web half in patches/web/.
+        ./patches/py/7502-opencode-models.patch
+        # Ours, not upstream yet: kiro launch model picker. Web half in patches/web/.
+        ./patches/py/kiro-launch-models.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -414,6 +418,18 @@
             assert hermes_launch_args([], model_override="m") == ["--model", "m"]
             assert hermes_launch_args(["-m", "x"], model_override="p/y") == ["-m", "x"]
             assert "hermes_native_model_options" in inspect.getsource(HostProcess._handle_model_options)
+            # omnigent-ai/omnigent#7502 + ours: opencode, kiro and jcode list launch models on the host.
+            handler = inspect.getsource(HostProcess._handle_model_options)
+            assert all(f"harness == \"{h}\"" in handler for h in ["opencode-native", "kiro-native", "jcode"])
+            from omnigent.acp_cli_models import parse_jcode_model_list
+            rows = parse_jcode_model_list("{\"selected_model\": \"b\", \"models\": [\"a\", \"b\", \"a\"]}")
+            assert [(r["id"], r["isDefault"]) for r in rows] == [("a", False), ("b", True)]
+            from omnigent.harnesses.opencode_native.app_server import parse_opencode_model_list
+            assert [r["id"] for r in parse_opencode_model_list("a/x\n\nb/y\na/x\n")] == ["a/x", "b/y"]
+            # The opencode launch pick lands in the per-session opencode.json.
+            from omnigent.harnesses.opencode_native.provider import build_opencode_config
+            cfg = build_opencode_config(model="a/x", gateway=None, mcp_servers={}, plugin_paths=[], instructions=None)
+            assert cfg["model"] == "a/x"
             '
             touch $out
           '';
