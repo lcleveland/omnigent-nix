@@ -245,32 +245,32 @@
                   }
                 ];
               }).config.system.checks;
+          evalWith =
+            extra: cfg:
+            (lib.nixosSystem {
+              modules = [
+                extra
+                self.nixosModules.default
+                {
+                  boot.isContainer = true;
+                  nixpkgs.hostPlatform = system;
+                  nixpkgs.config.allowUnfree = true;
+                  system.stateVersion = "26.11";
+                  users.users.alice.isNormalUser = true;
+                }
+                {
+                  programs.omnigent = {
+                    enable = true;
+                  }
+                  // cfg;
+                }
+              ];
+            }).config;
         in
         {
           # Module wiring, asserted at eval time (nothing is built): a failing case names itself.
           module-wiring =
             let
-              evalWith =
-                extra: cfg:
-                (lib.nixosSystem {
-                  modules = [
-                    extra
-                    self.nixosModules.default
-                    {
-                      boot.isContainer = true;
-                      nixpkgs.hostPlatform = system;
-                      nixpkgs.config.allowUnfree = true;
-                      system.stateVersion = "26.11";
-                      users.users.alice.isNormalUser = true;
-                    }
-                    {
-                      programs.omnigent = {
-                        enable = true;
-                      }
-                      // cfg;
-                    }
-                  ];
-                }).config;
               eval = evalWith { };
               c = eval {
                 harnesses = lib.genAttrs [ "codex" "opencode" "antigravity" "kimi" ] (_: {
@@ -368,6 +368,9 @@
                 "service only for listed users" = unit.unitConfig.ConditionUser == [ "|alice" ];
                 "service shares the session env" =
                   unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
+                "service finds the harness schemas" = lib.hasInfix "omnigent-harness-schemas" (
+                  unit.environment.OMNIGENT_HARNESS_SCHEMA_DIR or ""
+                );
                 "startAtBoot lingers" = c.users.users.alice.linger == true;
                 "the valid config passes its assertions" = lib.all (a: a.assertion) c.assertions;
                 "web UI harness panel is on" = lib.hasInfix "harness_install" env.OMNIGENT_FEATURES;
@@ -409,6 +412,22 @@
               pkgs.runCommand "omnigent-module-wiring" { } "touch $out"
             else
               throw "module-wiring failed: ${lib.concatStringsSep "; " failed}";
+
+          # Every pinned schema the editor warns from parses, one per family that publishes one.
+          harness-schemas =
+            let
+              dir =
+                (evalWith { } {
+                  harnesses = lib.genAttrs [ "claude" "codex" "pi" "opencode" "qwen" ] (_: {
+                    enable = true;
+                  });
+                }).environment.sessionVariables.OMNIGENT_HARNESS_SCHEMA_DIR;
+            in
+            pkgs.runCommand "omnigent-harness-schemas-check" { } ''
+              test "$(ls ${dir} | tr '\n' ' ')" = "claude.json codex.json opencode.json pi.json qwen.json "
+              for f in ${dir}/*.json; do ${pkgs.jq}/bin/jq -e 'type == "object"' $f >/dev/null; done
+              touch $out
+            '';
 
           features-known = featureCheck { features = [ "factory" ]; };
           features-default = featureCheck { };
@@ -610,6 +629,7 @@
             # the confirm step for commands, and the secret globs kept in step with harness-settings.nix.
             mkdir hs-home
             env -u XDG_CONFIG_HOME -u KIMI_CODE_HOME HOME=$PWD/hs-home OMNIGENT_HARNESS_DEFAULTS_DIR=$PWD/hs-home/defaults \
+              OMNIGENT_HARNESS_SCHEMA_DIR=$PWD/hs-home/schemas \
               NIX_SECRET_GLOBS=${lib.escapeShellArg (builtins.toJSON (import ./harness-settings.nix).secretGlobs)} \
               ${venv}/bin/python -W ignore - <<'EOF'
             import hashlib, inspect, json, os, stat, sys
@@ -709,6 +729,20 @@
             assert dv["overrides"] == ["agent.model", "proxy.url"], dv["overrides"]
             assert "sk-nix" not in dv["nix"]["text"] and "<redacted>" in dv["nix"]["text"]
             assert read("devin", "mcp")["nix"]["unavailable"] and read("claude", "settings")["nix"]["unavailable"]
+
+            # Schema warnings: a value the schema refuses still saves; the warning checks the real
+            # value (the sentinel would also fail the pattern) and names the path, never the value.
+            sd = Path(os.environ["OMNIGENT_HARNESS_SCHEMA_DIR"])
+            sd.mkdir()
+            (sd / "claude.json").write_text('{"properties": {"env": {"additionalProperties": {"pattern": "^sk-", "maxLength": 3}}}}')
+            s = read("claude", "settings")
+            got = hs.run_op("write", "claude", "settings", s["text"].replace('"keep"', '"kept"'), s["hash"])
+            assert '"kept"' in file("claude", "settings").path().read_text()
+            assert got["warnings"] == [{"path": "env.K", "message": "fails the schema's maxLength"}], got["warnings"]
+            assert "sk-json" not in json.dumps(got) and read("claude", "settings")["warnings"] == got["warnings"]
+            # A remote $ref is never fetched; a family without a schema file gets no warnings.
+            (sd / "opencode.json").write_text('{"properties": {"provider": {"$ref": "https://models.dev/x.json#/a"}}}')
+            assert read("opencode", "opencode.json")["warnings"] == [] and read("codex", "config")["warnings"] == []
 
             # The Python secret globs match harness-settings.nix for the Nix families.
             nix = json.loads(os.environ["NIX_SECRET_GLOBS"])

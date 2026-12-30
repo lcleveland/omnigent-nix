@@ -133,11 +133,44 @@ let
     '';
   };
 
+  # family -> the JSON Schema its settings editor warns from (#42), pinned at the shipped version.
+  # shortcut: no antigravity: its only schema (antigravity.google/schemas/v1/settings.json) is
+  # unversioned and republished often, so a hash would break; add it once a versioned copy exists.
+  harnessSchemas = pkgs.linkFarm "omnigent-harness-schemas" (
+    lib.mapAttrsToList
+      (f: path: {
+        name = "${f}.json";
+        inherit path;
+      })
+      (
+        lib.filterAttrs (f: _: h.${f}.enable) {
+          # shortcut: schemastore lags claude and has no version tags, so this is a dated commit; bump with the CLI.
+          claude = pkgs.fetchurl {
+            url = "https://raw.githubusercontent.com/SchemaStore/schemastore/5e3e9063eb6dc7aec2bbe2cbbf851533610af7b7/src/schemas/json/claude-code-settings.json";
+            hash = "sha256-H7fVciYosxxgjKXC+GpD/7CSz+4yqbhzv6eAxuC4aT0=";
+          };
+          # shortcut: the codex and qwen tags are written by hand; bump them when nixpkgs bumps the CLI.
+          codex = pkgs.fetchurl {
+            url = "https://raw.githubusercontent.com/openai/codex/rust-v0.180.0/codex-rs/core/config.schema.json";
+            hash = "sha256-5f+QqMERSTW9HYHvChJ22WtQoiONpWseNDWmxUhP6do=";
+          };
+          qwen = pkgs.fetchurl {
+            url = "https://raw.githubusercontent.com/QwenLM/qwen-code/v0.30.6/packages/vscode-ide-companion/schemas/settings.schema.json";
+            hash = "sha256-8aMxg3pXRyMAFj06FdR9i2f51Lz8vLr0Di8lb3yvDGU=";
+          };
+          # These two ship their schema, so it always matches the installed version.
+          pi = "${h.pi.package}/lib/node_modules/pi-monorepo/schemas/settings.schema.json";
+          opencode = "${h.opencode.package}/share/config.json";
+        }
+      )
+  );
+
   # One env for login shells and the service: a mismatch makes `omni` respawn the server.
   env = {
     # harness_install turns on the web UI's harness panel (keys, logins); its installers are
     # patched out at build time, so nothing can install a harness from there.
     OMNIGENT_FEATURES = lib.concatStringsSep "," ([ "harness_install" ] ++ cfg.features);
+    OMNIGENT_HARNESS_SCHEMA_DIR = "${harnessSchemas}";
   }
   // lib.optionalAttrs h.opencode.enable {
     ${opencodeSkip} = "1";
