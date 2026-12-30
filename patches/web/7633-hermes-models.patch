@@ -1,0 +1,26 @@
+omnigent-ai/omnigent#7633 (web half): list Hermes models in the new-chat picker.
+Reworked onto #18051's hostModels path (one capability) instead of the PR's NewChatDialog edits, which do not rebase onto v0.27.0.
+shortcut: no reasoning-level picker (the PR's HERMES_NATIVE_EFFORTS); port it if hermes effort is wanted before upstream merges.
+
+diff --git a/web/src/lib/nativeCodingAgents.ts b/web/src/lib/nativeCodingAgents.ts
+index 1d7a4f6..d171148 100644
+--- a/web/src/lib/nativeCodingAgents.ts
++++ b/web/src/lib/nativeCodingAgents.ts
+@@ -266,7 +266,8 @@ export const NATIVE_CODING_AGENTS = [
+     // hermes has no brand glyph yet, so it falls back to the generic bot icon
+     // (see agentIcon.iconForAgent / SubagentsPanel) — the `iconKind: "hermes"`
+     // intentionally matches no icon branch. Auth/approval surface in the
+-    // embedded terminal, so no capability flags are declared here.
++    // embedded terminal. `hostModels` lists the config default plus Hermes'
++    // cached catalog from the host and pins the pick with `--model`.
+     key: "hermes",
+     agentName: "hermes-native-ui",
+     harness: "hermes-native",
+@@ -274,6 +275,7 @@ export const NATIVE_CODING_AGENTS = [
+     displayName: "Hermes",
+     iconKind: "hermes",
+     sortRank: 80,
++    capabilities: ["hostModels"],
+   },
+ ] as const satisfies readonly NativeCodingAgentSpec[];
+ 
