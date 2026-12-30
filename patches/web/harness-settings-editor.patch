@@ -1,11 +1,12 @@
 Ours, future upstream PR: harness settings editor (UI). Each harness page edits its raw user-level
 settings files over GET/PUT /v1/hosts/{id}/harnesses/{harness}/settings: file tabs, the Nix layer
-or why there is none, redacted secrets, 409 reload, 422 line, 428 command confirm (omnigent-nix #38).
+or why there is none, redacted secrets, 409 reload, 422 line, 428 command confirm,
+schema warnings (omnigent-nix #38).
 
 diff --git a/web/src/hooks/useHosts.ts b/web/src/hooks/useHosts.ts
 --- a/web/src/hooks/useHosts.ts
 +++ b/web/src/hooks/useHosts.ts
-@@ -717,3 +717,76 @@
+@@ -717,3 +717,78 @@
      staleTime: 30_000,
    });
  }
@@ -24,6 +25,8 @@ diff --git a/web/src/hooks/useHosts.ts b/web/src/hooks/useHosts.ts
 +  text?: string | null;
 +  error?: string;
 +  overrides?: string[];
++  /** Where the file breaks the harness's published schema; informational, saves still go through. */
++  warnings?: { path: string; message: string }[];
 +  nix?: { text: string | null; unavailable: string | null };
 +}
 +
@@ -85,7 +88,7 @@ diff --git a/web/src/hooks/useHosts.ts b/web/src/hooks/useHosts.ts
 diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pages/settings/HarnessSettingsEditor.test.tsx
 --- a/web/src/pages/settings/HarnessSettingsEditor.test.tsx
 +++ b/web/src/pages/settings/HarnessSettingsEditor.test.tsx
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,79 @@
 +// The 428 flow: a save that adds a command asks first, then resends with confirmed: true.
 +
 +import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -150,10 +153,25 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.test.tsx b/web/src/pag
 +  expect(bodies[1]).toMatchObject({ text: 'notify = "rm -rf /"\n', base_hash: "h1" });
 +  await waitFor(() => expect(screen.queryByText("Save and allow")).toBeNull());
 +});
++
++it("shows schema warnings under the editor", async () => {
++  fetchMock.mockResolvedValueOnce(
++    json({
++      harness: "genie",
++      files: [{ ...FILE, warnings: [{ path: "model", message: "fails the schema's type" }] }],
++    }),
++  );
++  render(
++    <QueryClientProvider client={new QueryClient()}>
++      <HarnessSettingsEditor host={{ host_id: "h", name: "box" } as Host} harness="genie" />
++    </QueryClientProvider>,
++  );
++  expect(await screen.findByText("fails the schema's type")).toBeTruthy();
++});
 diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/settings/HarnessSettingsEditor.tsx
 --- a/web/src/pages/settings/HarnessSettingsEditor.tsx
 +++ b/web/src/pages/settings/HarnessSettingsEditor.tsx
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,195 @@
 +import { lazy, Suspense, useState } from "react";
 +import { useResolvedThemeMode } from "@/components/theme/useResolvedThemeMode";
 +import { Button } from "@/components/ui/button";
@@ -294,6 +312,18 @@ diff --git a/web/src/pages/settings/HarnessSettingsEditor.tsx b/web/src/pages/se
 +              />
 +            </Suspense>
 +          </div>
++          {file.warnings && file.warnings.length > 0 && (
++            <div className="text-xs text-muted-foreground">
++              <p>Saved, but the harness's published schema disagrees (it can lag the harness):</p>
++              <ul className="list-disc pl-4">
++                {file.warnings.map((w, i) => (
++                  <li key={i}>
++                    <code>{w.path || "(top level)"}</code> {w.message}
++                  </li>
++                ))}
++              </ul>
++            </div>
++          )}
 +          {failure && (
 +            <p role="alert" className="text-ui text-destructive">
 +              {failure.status === 409 ? "Changed on disk — reload" : failure.message}

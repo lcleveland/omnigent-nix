@@ -1,7 +1,7 @@
 Ours, future upstream PR: harness settings editor (backend). A host.harness_settings_op frame
 pair and owner-only GET/PUT /v1/hosts/{id}/harnesses/{harness}/settings routes over a per-family
 table of fixed user-level files: secrets redacted in place, compare-and-swap, confirm new commands,
-backup, atomic replace (omnigent-nix #38).
+backup, atomic replace, schema warnings from $OMNIGENT_HARNESS_SCHEMA_DIR (omnigent-nix #38).
 
 diff --git a/omnigent/host/connect.py b/omnigent/host/connect.py
 index 89de312..dd4b200 100644
@@ -190,7 +190,7 @@ new file mode 100644
 index 0000000..af71f43
 --- /dev/null
 +++ b/omnigent/host/harness_settings.py
-@@ -0,0 +1,1002 @@
+@@ -0,0 +1,1034 @@
 +"""Fixed user-level harness settings files: read them redacted, write them safely.
 +
 +Each family's table names its files by id, so the server never sends a path. Secrets are
@@ -1057,6 +1057,37 @@ index 0000000..af71f43
 +    }
 +
 +
++def _schema_warnings(family: str, f: File, text: str) -> list[dict[str, str]]:
++    """Where the parsed file breaks the harness's published schema; reported, never enforced."""
++    # opencode's two files are both its main config; elsewhere only the first file has a schema.
++    if f is not FAMILIES[family].files[0] and family != "opencode":
++        return []
++    schema = Path(os.environ.get("OMNIGENT_HARNESS_SCHEMA_DIR") or "/nonexistent") / f"{family}.json"
++    if not schema.is_file():
++        return []
++    import tomllib
++
++    import json5
++    import jsonschema
++
++    try:
++        # Refs outside the file (opencode -> models.dev) are dropped: nothing is fetched at runtime.
++        contents = json.loads(
++            schema.read_text(encoding="utf-8"),
++            object_hook=lambda o: {k: v for k, v in o.items() if k != "$ref" or str(v).startswith("#")},
++        )
++        doc = tomllib.loads(text) if f.fmt == "toml" else json5.loads(text)
++        errors = list(jsonschema.validators.validator_for(contents)(contents).iter_errors(doc))
++    except Exception as exc:  # noqa: BLE001 - a broken schema must not break the editor
++        return [{"path": "", "message": f"schema check skipped ({type(exc).__name__})"}]
++    # Path and keyword only: jsonschema's own message quotes the value, which may be a secret.
++    return [
++        {"path": _dot(tuple(e.absolute_path)), "message": f"fails the schema's {e.validator}"}
++        for e in errors
++    ]
++
++
++
 +# --- ops ---------------------------------------------------------------------------------
 +
 +
@@ -1087,10 +1118,11 @@ index 0000000..af71f43
 +    if f.unavailable:
 +        return out
 +    raw, mode = _read(f.path())
-+    out.update(exists=mode is not None, hash=hashlib.sha256(raw).hexdigest(), text=None, overrides=[])
++    out.update(exists=mode is not None, hash=hashlib.sha256(raw).hexdigest(), text=None, overrides=[], warnings=[])
 +    try:
 +        text = _decode(raw)
 +        out["text"] = redact(f, text) if text else ""
++        out["warnings"] = _schema_warnings(family, f, text) if text else []
 +    except SettingsError as exc:
 +        # shortcut: an unparsable file can't be redacted, so its text is withheld; the editor can still overwrite it.
 +        out["error"] = str(exc)
