@@ -1,5 +1,5 @@
-# programs.omnigent: puts omnigent on PATH for every user. There is no systemd unit:
-# `omni` spawns and manages its own host daemon and local server.
+# programs.omnigent: omnigent on PATH for every user, the harnesses it drives, and an optional
+# systemd user service. Without the service, `omni` spawns its own host daemon and local server.
 {
   config,
   lib,
@@ -8,12 +8,84 @@
 }:
 let
   cfg = config.programs.omnigent;
-  features = lib.concatStringsSep "," cfg.features;
+  h = cfg.harnesses;
+
+  # family -> nixpkgs attr (in-flake ones get their default from nixosModules.default).
+  harnessAttrs = {
+    claude = "claude-code";
+    codex = "codex";
+    pi = "pi-coding-agent";
+    opencode = "opencode";
+    qwen = "qwen-code";
+    goose = "goose-cli";
+    kimi = "kimi-code";
+    hermes = "hermes-agent";
+    cursor = "cursor-cli";
+    kiro = "kiro-cli";
+    antigravity = "antigravity-cli";
+    devin = "devin-cli";
+    genie = "genie";
+    grok = "grok-build";
+    jcode = "jcode";
+    copilot = "github-copilot-cli";
+  };
+  # Families whose omnigent harness is an SDK built into the venv.
+  sdkExtras = [
+    "antigravity"
+    "copilot"
+  ];
+  wantedExtras = lib.filter (f: h.${f}.enable) sdkExtras;
+
+  finalPackage =
+    if wantedExtras == [ ] then
+      cfg.package
+    else
+      (cfg.package.override
+        or (throw "programs.omnigent.harnesses: SDK harnesses need an overridable package, like this flake's")
+      )
+        (
+          old:
+          {
+            extras = lib.unique ((old.extras or [ ]) ++ wantedExtras);
+          }
+          // lib.optionalAttrs h.copilot.enable { copilot-cli = h.copilot.package; }
+        );
+
+  # omnigent drives opencode 2.0.x; nixpkgs' newer one works once the pin is skipped.
+  # shortcut: drop with omnigent-ai/omnigent#14569 (the runner then honours the skip itself)
+  opencodeSkip = "OMNIGENT_OPENCODE_SKIP_VERSION_CHECK";
+  # bun unpacks a library into TMPDIR and must run it; /tmp may be noexec.
+  opencode = pkgs.symlinkJoin {
+    inherit (h.opencode.package) name meta;
+    paths = [ h.opencode.package ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      wrapProgram $out/bin/opencode \
+        --run 'export TMPDIR="''${XDG_RUNTIME_DIR:-$HOME/.cache}/opencode-tmp"; mkdir -p "$TMPDIR"'
+    '';
+  };
+
+  # One env for login shells and the service: a mismatch makes `omni` respawn the server.
+  env =
+    lib.optionalAttrs (cfg.features != [ ]) {
+      OMNIGENT_FEATURES = lib.concatStringsSep "," cfg.features;
+    }
+    // lib.optionalAttrs h.opencode.enable {
+      ${opencodeSkip} = "1";
+      # shortcut: a user value replaces this (the assertion below catches a missing entry); merge
+      # comma lists if users need their own passthrough often
+      OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
+    };
+  sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
 in
 {
   options.programs.omnigent = {
     enable = lib.mkEnableOption "omnigent";
     package = lib.mkPackageOption pkgs "omnigent" { };
+    harnesses = lib.mapAttrs (family: attr: {
+      enable = lib.mkEnableOption "the ${family} harness";
+      package = lib.mkPackageOption pkgs attr { };
+    }) harnessAttrs;
     features = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "-?[a-z0-9_]+");
       default = [ ];
@@ -26,6 +98,22 @@ in
         packaged release at build time, so a flag a version bump removed fails the rebuild
         instead of omnigent's startup.
       '';
+    };
+    service = {
+      enable = lib.mkEnableOption "a systemd user service that keeps omnigent's host and local server running";
+      users = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        description = "Users the service runs for (every other user manager skips it).";
+      };
+      startAtBoot = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Start at boot instead of at login, by enabling linger for `users`. Keys in the
+          keyring can't be read until the user logs in.
+        '';
+      };
     };
     persistedHomePaths = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -43,19 +131,67 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cfg.package ];
-    # Every login gets the same flags (PAM); shells that disagree make `omni` respawn its daemon.
-    environment.sessionVariables = lib.mkIf (cfg.features != [ ]) { OMNIGENT_FEATURES = features; };
+    assertions = [
+      {
+        # The web UI installer runs in the daemon, outside cli-shim.py's reach.
+        assertion = !(lib.elem "harness_install" cfg.features);
+        message = "programs.omnigent.features: harness_install can't work on NixOS; use programs.omnigent.harnesses.";
+      }
+      {
+        assertion = cfg.service.enable -> cfg.service.users != [ ];
+        message = "programs.omnigent.service.users must list who the service runs for.";
+      }
+      {
+        assertion =
+          h.opencode.enable
+          -> lib.elem opencodeSkip (lib.splitString "," sessionEnv.OMNIGENT_RUNNER_ENV_PASSTHROUGH);
+        message = "OMNIGENT_RUNNER_ENV_PASSTHROUGH must include ${opencodeSkip} for the opencode harness.";
+      }
+    ];
+
+    environment.systemPackages = [
+      finalPackage
+    ]
+    ++ map (f: if f == "opencode" then opencode else h.${f}.package) (
+      lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs)
+    );
+    # Every login gets the same flags (PAM).
+    environment.sessionVariables = env;
 
     # Validate with upstream's own resolver; retired names only warn.
     system.checks = lib.optional (cfg.features != [ ]) (
       pkgs.runCommand "omnigent-features-check" { } ''
         ${
-          cfg.package.venv
+          finalPackage.venv
             or (throw "programs.omnigent.features needs a package with passthru.venv, like this flake's")
-        }/bin/python -c 'from omnigent.server.feature_flags import resolve_feature_flags; resolve_feature_flags({"OMNIGENT_FEATURES": "${features}"})'
+        }/bin/python -c 'from omnigent.server.feature_flags import resolve_feature_flags; resolve_feature_flags({"OMNIGENT_FEATURES": "${env.OMNIGENT_FEATURES}"})'
         touch $out
       ''
+    );
+
+    systemd.user.services.omnigent = lib.mkIf cfg.service.enable {
+      description = "omnigent host and local server";
+      wantedBy = [ "default.target" ];
+      # The system profile, not store paths, so harness toggles reach it without a restart.
+      path = [
+        "/run/wrappers"
+        "/etc/profiles/per-user/%u"
+        "/run/current-system/sw"
+      ];
+      environment = sessionEnv;
+      unitConfig.ConditionUser = map (u: "|${u}") cfg.service.users;
+      serviceConfig = {
+        ExecStart = "${finalPackage}/bin/omni host-service-entry --local";
+        # upstream's own unit (host/service.py): 78 = auth/config failure, 143 = `omni stop`
+        Restart = "on-failure";
+        RestartPreventExitStatus = "78 143";
+        RestartSec = "10s";
+      };
+    };
+    users.users = lib.mkIf cfg.service.enable (
+      lib.genAttrs cfg.service.users (_: {
+        linger = lib.mkDefault cfg.service.startAtBoot;
+      })
     );
   };
 }
