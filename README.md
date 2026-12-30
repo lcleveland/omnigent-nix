@@ -161,7 +161,7 @@ The web UI is built from omnigent's source (so UI features can ship as patches);
 fetches its ~815 MiB of npm deps at build time, about 45 s. A Renovate omnigent bump fails
 the build until the UI matches; run `nix run nixpkgs#nix-update -- --flake omnigent-web-ui --version <new version>`
 on the PR branch. Unmerged upstream PRs ship as patches (`pythonPatches` in `flake.nix`, `patches` in
-`pkgs/omnigent-web-ui.nix`, local files in `patches/web/`): drop each when its PR merges; one that
+`pkgs/omnigent-web-ui.nix`, local files in `patches/py/` and `patches/web/`): drop each when its PR merges; one that
 stops applying fails the build, so rebase it or drop it. If the PR's lock is stale (CI's `uv lock --check` fails), relock:
 
 ```sh

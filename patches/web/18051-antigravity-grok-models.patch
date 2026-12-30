@@ -1,0 +1,511 @@
+omnigent-ai/omnigent#18051 (web half): list Antigravity and Grok Build models in the new-chat picker.
+Rebased onto v0.27.0: NewChatDialog's launch options key on selectedNativeHarness there, not permissionHarness. Tests dropped.
+
+--- a/web/src/hooks/useAvailableAgents.ts
++++ b/web/src/hooks/useAvailableAgents.ts
+@@ -4,7 +4,12 @@
+ import { authenticatedFetch } from "@/lib/identity";
+ import { useServerInfo } from "@/lib/CapabilitiesContext";
+ import { agentRootName } from "@/lib/forkHarness";
+-import { capitalizeAgentName, useAcpHarnessIds, useHarnessLabels } from "@/lib/agentLabels";
++import {
++  capitalizeAgentName,
++  useAcpHarnessIds,
++  useAcpModelPickerHarnessIds,
++  useHarnessLabels,
++} from "@/lib/agentLabels";
+ import {
+   NATIVE_CODING_AGENTS,
+   nativeCodingAgentForAvailableAgent,
+@@ -41,6 +46,10 @@
+   // that don't report capabilities, where grouping falls back to the id
+   // heuristic in ``agentGrouping``.
+   acpHarness?: boolean;
++  // True when the harness catalog marks this ACP harness ``model_picker``: the
++  // host lists its models and the session forwards the pick. Stamped with
++  // ``acpHarness``.
++  acpModelPicker?: boolean;
+   // Creation epoch of a catalog agent — recency signal for same-name
+   // supersession. Deliberately NOT updated_at: `--agent` re-registration
+   // rewrites a template's bundle on every server restart (non-reproducible
+@@ -632,6 +641,7 @@
+     staleTime: AVAILABLE_AGENTS_STALE_MS,
+   });
+   const acpHarnessIds = useAcpHarnessIds(enabled);
++  const acpModelPickerIds = useAcpModelPickerHarnessIds(enabled);
+   const harnessLabels = useHarnessLabels(enabled);
+   const catalog = catalogQuery.data;
+   const userAgentList = userAgentsQuery.data;
+@@ -644,8 +654,9 @@
+             mergeAvailableAgents(catalog.agents, [], userAgents ?? [], catalog.suppressedNames),
+             acpHarnessIds,
+             harnessLabels,
++            acpModelPickerIds,
+           ),
+-    [catalog, userAgents, acpHarnessIds, harnessLabels],
++    [catalog, userAgents, acpHarnessIds, harnessLabels, acpModelPickerIds],
+   );
+   const mine = useOptionalMineSessions();
+   const mineData = includeSessionAgents ? mine?.data : undefined;
+@@ -737,6 +748,7 @@
+   agents: AvailableAgent[],
+   acpHarnessIds: ReadonlySet<string>,
+   harnessLabels: Record<string, string>,
++  acpModelPickerIds: ReadonlySet<string>,
+ ): AvailableAgent[] {
+   if (acpHarnessIds.size === 0) return agents;
+   return agents.map((agent) => {
+@@ -745,6 +757,7 @@
+     return {
+       ...agent,
+       acpHarness: true,
++      ...(acpModelPickerIds.has(harness) ? { acpModelPicker: true } : {}),
+       // The user's own agent keeps its own name rather than the vendor's.
+       display_name: agent.mine
+         ? agent.display_name
+@@ -773,6 +786,7 @@
+   // request. Both values are cached references, so the memoized select keeps a
+   // stable identity and TanStack doesn't hand consumers a fresh array per render.
+   const acpHarnessIds = useAcpHarnessIds(enabled);
++  const acpModelPickerIds = useAcpModelPickerHarnessIds(enabled);
+   const harnessLabels = useHarnessLabels(enabled);
+   const queryClient = useQueryClient();
+   // The harness/built-in rows come entirely from GET /v1/agents, so they must
+@@ -847,8 +861,9 @@
+         withLookedUpAgents(agents, pinnedLookupAgents),
+         acpHarnessIds,
+         harnessLabels,
++        acpModelPickerIds,
+       ),
+-    [pinnedLookupAgents, acpHarnessIds, harnessLabels],
++    [pinnedLookupAgents, acpHarnessIds, harnessLabels, acpModelPickerIds],
+   );
+   // Render catalog, owned, and resolved pinned agents while session discovery loads.
+   // Consumers check `pinnedAgentsResolved` before judging stored ids.
+--- a/web/src/lib/agentLabels.ts
++++ b/web/src/lib/agentLabels.ts
+@@ -40,6 +40,8 @@
+ interface HarnessCatalogRow {
+   id?: string;
+   label?: string;
++  // ACP rows whose host lists models and whose session forwards the pick.
++  model_picker?: boolean;
+   // Declared capability profile: ``integration_mode`` recognizes the
+   // generic-ACP family, ``effort`` names the reasoning-effort ladder, and
+   // ``workspace_file_mentions`` marks agents that open "@"-mentioned paths, and
+@@ -80,6 +82,8 @@
+   workspaceTrustPreAnsweredHarnesses: ReadonlySet<string>;
+   /** native harness → its default Factory role mode, e.g. ``pi-native`` → ``ask``. */
+   factoryRoleModes: Readonly<Record<string, string>>;
++  /** ACP ids the server marks ``model_picker`` — see {@link useAcpModelPickerHarnessIds}. */
++  modelPickerHarnesses: ReadonlySet<string>;
+ }
+ 
+ /** Pull each row's declared effort family; rows without one are skipped. */
+@@ -102,6 +106,7 @@
+   const acpHarnesses = new Set<string>();
+   const fileMentionHarnesses = new Set<string>();
+   const workspaceTrustPreAnsweredHarnesses = new Set<string>();
++  const modelPickerHarnesses = new Set<string>();
+   for (const row of body.data ?? []) {
+     if (typeof row.id !== "string") continue;
+     if (typeof row.label === "string") labels[row.id] = row.label;
+@@ -109,6 +114,7 @@
+     if (row.capabilities?.workspace_file_mentions === true) fileMentionHarnesses.add(row.id);
+     if (row.capabilities?.workspace_trust_preanswered === true)
+       workspaceTrustPreAnsweredHarnesses.add(row.id);
++    if (row.model_picker === true) modelPickerHarnesses.add(row.id);
+   }
+   // The server keys setup_steps by every spelling (codex-native, opencode, …)
+   // so the dialog resolves whatever harness the session declares.
+@@ -129,6 +135,7 @@
+     fileMentionHarnesses,
+     workspaceTrustPreAnsweredHarnesses,
+     factoryRoleModes,
++    modelPickerHarnesses,
+   };
+ }
+ 
+@@ -226,6 +233,16 @@
+   return useHarnessCatalog((c) => c.acpHarnesses, NO_ACP_HARNESSES, enabled);
+ }
+ 
++const NO_MODEL_PICKER_HARNESSES: ReadonlySet<string> = new Set<string>();
++
++/**
++ * ACP harness ids whose Models list the host serves and whose session forwards
++ * the pick (catalog ``model_picker``). Empty on servers that predate the key.
++ */
++export function useAcpModelPickerHarnessIds(enabled = true): ReadonlySet<string> {
++  return useHarnessCatalog((c) => c.modelPickerHarnesses, NO_MODEL_PICKER_HARNESSES, enabled);
++}
++
+ const NO_FILE_MENTION_HARNESSES: ReadonlySet<string> = new Set<string>();
+ const NO_WORKSPACE_TRUST_PRE_ANSWERED_HARNESSES: ReadonlySet<string> = new Set<string>();
+ 
+--- a/web/src/lib/nativeCodingAgents.ts
++++ b/web/src/lib/nativeCodingAgents.ts
+@@ -81,6 +81,7 @@
+   | "cursorMode"
+   | "skipPermissions"
+   | "modelPicker"
++  | "hostModels"
+   | "devinMode"
+   | "devinPermission";
+ 
+@@ -226,8 +227,9 @@
+     sortRank: 45,
+     // agy's only pre-emptive control is the all-or-nothing
+     // `--dangerously-skip-permissions`, so it gets a two-value toggle rather
+-    // than Claude's graded permissionMode selector.
+-    capabilities: ["skipPermissions"],
++    // than Claude's graded permissionMode selector. `hostModels` lists agy's
++    // own catalog from the host and pins the pick with `--model`.
++    capabilities: ["skipPermissions", "hostModels"],
+   },
+   {
+     key: "goose",
+@@ -534,3 +536,19 @@
+     nativeCodingAgentForAvailableAgent(agent)?.harness === "codex-native"
+   );
+ }
++
++/**
++ * The harness whose Models list is the host's generic catalog for `agent`:
++ * a native agent with `hostModels`, or an ACP row the server marks model-capable.
++ *
++ * @returns The harness id to query, e.g. `"grok"`, or `null` for any other agent.
++ */
++export function hostCatalogModelHarness(
++  agent: Pick<AvailableAgent, "name" | "harness" | "acpModelPicker"> | null | undefined,
++): string | null {
++  if (agent == null) return null;
++  if (nativeAgentHasCapability(agent, "hostModels")) {
++    return nativeCodingAgentForAvailableAgent(agent)?.harness ?? null;
++  }
++  return agent.acpModelPicker === true && agent.harness ? agent.harness : null;
++}
+--- a/web/src/shell/NewChatDialog.tsx
++++ b/web/src/shell/NewChatDialog.tsx
+@@ -324,6 +324,7 @@
+   type SmartRoutingUnavailableCause,
+ } from "@/lib/smartRoutingAvailability";
+ import {
++  isAcpHarnessAgent,
+   isBuiltInGenie,
+   partitionAgentsByKind,
+   partitionPickerEntries,
+@@ -333,6 +334,7 @@
+ import { useOmnigentAnalytics } from "@/lib/analytics";
+ import { isCurrentServerLocal } from "@/lib/serverOrigin";
+ import {
++  hostCatalogModelHarness,
+   isNativeCodingAgent,
+   nativeAgentHasCapability,
+   nativeAgentHasModelSettings,
+@@ -1295,7 +1297,9 @@
+     !nativeAgentHasCapability(agent, "approvalMode") &&
+     !nativeAgentHasCapability(agent, "cursorMode") &&
+     !nativeAgentHasCapability(agent, "skipPermissions") &&
+-    !nativeAgentHasCapability(agent, "devinPermission")
++    !nativeAgentHasCapability(agent, "devinPermission") &&
++    // A builtin ACP CLI row (Grok Build) is the vendor CLI, not a swappable SDK brain.
++    !(isAcpHarnessAgent(agent) && !agent.mine)
+   );
+ }
+ 
+@@ -4087,8 +4091,10 @@
+     const unavailableReason = harnessUnavailableReasonOnHost(harness, selectedHost);
+     return unavailableReason !== null && unavailableReason !== "cli-unresponsive";
+   };
++  // Native agy and model-capable ACP rows (Grok Build) read the host's generic catalog.
++  const hostCatalogHarness = hostCatalogModelHarness(selectedAgent);
+   const canLoadHostModels = (harness: string) =>
+-    selectedNativeHarness === harness &&
++    (selectedNativeHarness ?? hostCatalogHarness) === harness &&
+     hostSelected &&
+     selectedHost?.status === "online" &&
+     !hostModelsBlocked(harness);
+@@ -4176,6 +4182,16 @@
+   } = useHostModelOptions(selectedHostId, "devin-native", canLoadHostModels("devin-native"), {
+     poll: selectedNativeHarness === "devin-native",
+   });
++  const {
++    data: hostCatalogModelRows,
++    isLoading: hostCatalogModelsLoading,
++    error: hostCatalogModelsError,
++  } = useHostModelOptions(
++    selectedHostId,
++    hostCatalogHarness ?? "",
++    hostCatalogHarness !== null && canLoadHostModels(hostCatalogHarness),
++    { poll: hostCatalogHarness !== null },
++  );
+   const previewHarness = selectedNativeHarness ?? pickedHarness ?? selectedAgent?.harness ?? null;
+   const previewSandboxProvider =
+     sandboxProvider ?? (info !== "loading" ? info.sandbox_provider : null);
+@@ -4284,6 +4300,10 @@
+     () => (sandboxSelected ? (sandboxCatalog ?? []) : (hostDevinModelOptions ?? [])),
+     [hostDevinModelOptions, sandboxSelected, sandboxCatalog],
+   );
++  const hostCatalogModelOptions = useMemo(
++    () => (sandboxSelected ? [] : (hostCatalogModelRows ?? [])),
++    [hostCatalogModelRows, sandboxSelected],
++  );
+   const piModelOptions = useMemo(
+     () =>
+       sandboxSelected
+@@ -4354,6 +4374,7 @@
+   const isEntryConfigurable = (agent: AvailableAgent) =>
+     (sandboxHasModelCatalog && agent.id === effectiveAgentId) ||
+     nativeAgentHasModelSettings(agent) ||
++    hostCatalogModelHarness(agent) !== null ||
+     agentHasAdvancedSettings(agent, brainHarnessLabelsAll);
+   // Only an eligible harness can display active per-turn Smart Routing.
+   const routingOn = smartRoutingEligible && costControlMode === "on";
+@@ -4499,11 +4520,31 @@
+         ...sourceRows(cursorModelOptions),
+       ];
+     }
++    // Native agy and model-capable ACP rows name the host catalog's model.
++    const hostCatalogSummaryRows =
++      hostCatalogHarness === null
++        ? []
++        : [
++            {
++              label: "Model",
++              value: visibleModelLabel(
++                hostCatalogModelOptions.find((m) => m.id === pickedModel)?.displayName ??
++                  defaultModelLabel(hostCatalogModelOptions),
++              ),
++            },
++          ];
+     if (supportsAgySkipPermissions) {
+       const skipValue =
+         AGY_NATIVE_SKIP_MODES.find((m) => m.value === agySkipMode)?.label ?? agySkipMode;
+-      return [{ label: "Permission mode", value: skipValue }, ...routingRow];
++      return [
++        ...hostCatalogSummaryRows,
++        { label: "Permission mode", value: skipValue },
++        ...routingRow,
++      ];
+     }
++    if (hostCatalogSummaryRows.length > 0) return hostCatalogSummaryRows;
++    // A builtin ACP CLI row has no SDK to name.
++    if (isAcpHarnessAgent(selectedAgent) && !selectedAgent?.mine) return routingRow;
+     if (supportsDevinPermission) {
+       const devinValue =
+         DEVIN_NATIVE_PERMISSION_MODES.find((m) => m.value === devinPermissionMode)?.label ??
+@@ -4545,6 +4586,8 @@
+     agySkipMode,
+     pickedHarness,
+     selectedNativeHarness,
++    hostCatalogHarness,
++    hostCatalogModelOptions,
+   ]);
+   const harnessTriggerDetails = configSummary.filter(
+     (row) =>
+@@ -4568,7 +4611,9 @@
+             ? cursorModelOptions
+             : selectedNativeHarness === "codex-native"
+               ? codexModelOptions
+-              : [];
++              : hostCatalogHarness !== null
++                ? hostCatalogModelOptions
++                : [];
+   const pickerModelsLoading =
+     sandboxCatalogPending ||
+     (!sandboxSelected &&
+@@ -4583,7 +4628,9 @@
+               ? hostDevinModelsLoading
+               : selectedNativeHarness === "cursor-native"
+                 ? hostCursorModelsLoading
+-                : false));
++                : hostCatalogHarness !== null
++                  ? hostCatalogModelsLoading
++                  : false));
+   const pickerModelsError = sandboxSelected
+     ? sandboxCatalogError || sandboxDefaultCatalogError
+       ? new Error((sandboxCatalogError ?? sandboxDefaultCatalogError)!)
+@@ -4596,10 +4643,13 @@
+           ? hostDevinModelsError
+           : selectedNativeHarness === "cursor-native"
+             ? hostCursorModelsError
+-            : null;
++            : hostCatalogHarness !== null
++              ? hostCatalogModelsError
++              : null;
++  const modelLookupHarness = selectedNativeHarness ?? hostCatalogHarness;
+   const modelCatalogLookupEnabled = sandboxSelected
+     ? sandboxPreviewEnabled && sandboxInferenceConfigured
+-    : selectedNativeHarness !== null && canLoadHostModels(selectedNativeHarness);
++    : modelLookupHarness !== null && canLoadHostModels(modelLookupHarness);
+   const modelCatalogAvailability: ModelCatalogAvailability | undefined =
+     harnessTriggerDetails.some((row) => row.label === "Model") && !routingOn
+       ? pickerModelOptions.length > 0
+@@ -4744,7 +4794,9 @@
+   };
+   const selectPickerModel = (model: string) => {
+     const selectionHarness =
+-      selectedNativeHarness ?? (sandboxHasModelCatalog ? previewHarness : null);
++      selectedNativeHarness ??
++      hostCatalogHarness ??
++      (sandboxHasModelCatalog ? previewHarness : null);
+     if (!selectionHarness) return;
+     // Every model-picker commit also settles the effort (routing and Fusion clear it).
+     userPickedModelRef.current = true;
+@@ -4791,7 +4843,9 @@
+   };
+   const selectPickerEffort = (effort: string) => {
+     const selectionHarness =
+-      selectedNativeHarness ?? (sandboxHasModelCatalog ? previewHarness : null);
++      selectedNativeHarness ??
++      hostCatalogHarness ??
++      (sandboxHasModelCatalog ? previewHarness : null);
+     if (!selectionHarness) return;
+     const picked = effort === EFFORT_SELECT_NONE ? "" : effort;
+     userPickedEffortRef.current = true;
+@@ -4853,6 +4907,7 @@
+     supportsModelPicker ||
+     supportsPermissionMode ||
+     supportsDevinMode ||
++    hostCatalogHarness !== null ||
+     selectedNativeHarness === "codex-native"
+       ? {
+           testId: "new-chat-landing-agent-models",
+@@ -5043,6 +5098,26 @@
+   const pickerEntrySummaries = Object.fromEntries(
+     [...harnessEntries, ...agentEntries].map((agent) => {
+       const native = nativeCodingAgentForAvailableAgent(agent);
++      // Only the selected entry's host catalog is loaded; others show their saved id.
++      const catalogHarness = hostCatalogModelHarness(agent);
++      const hostCatalogLoaded =
++        catalogHarness !== null &&
++        catalogHarness === hostCatalogHarness &&
++        hostCatalogModelRows !== undefined;
++      if (!native && catalogHarness !== null) {
++        const savedModel = readRememberedHarnessOptions(catalogHarness).model;
++        const catalog = hostCatalogLoaded ? hostCatalogModelOptions : [];
++        const row = catalog.find((option) => option.id === savedModel);
++        const label =
++          row !== undefined
++            ? nativeModelLabel(row)
++            : savedModel && !hostCatalogLoaded
++              ? savedModel
++              : defaultModelLabel(catalog);
++        return [agent.id, compactModelTriggerLabel(visibleModelLabel(label))];
++      }
++      // A builtin ACP CLI row runs the vendor's own model, not an SDK brain.
++      if (!native && isAcpHarnessAgent(agent) && !agent.mine) return [agent.id, "Default"];
+       if (!native) {
+         const harness = agent.id === effectiveAgentId ? pickedHarness : readLastHarness(agent.id);
+         return [agent.id, brainHarnessLabelsAll[harness ?? agent.harness ?? ""] ?? "Default"];
+@@ -5062,13 +5137,15 @@
+                 ? devinModelOptions
+                 : native.iconKind === "cursor"
+                   ? cursorModelOptions
+-                  : [];
++                  : hostCatalogLoaded
++                    ? hostCatalogModelOptions
++                    : [];
+       const savedFusion = fusionOption(catalog)?.fusion;
+       // Preserve saved IDs while host data is absent; an empty result is authoritative.
+       const hostCatalogUnavailable =
+         !sandboxSelected &&
+-        native.harness in hostModelCatalogs &&
+-        hostModelCatalogs[native.harness] === undefined;
++        ((native.harness in hostModelCatalogs && hostModelCatalogs[native.harness] === undefined) ||
++          (catalogHarness !== null && !hostCatalogLoaded));
+       const model =
+         catalog.find((option) => option.id === saved.model) ??
+         (hostCatalogUnavailable && saved.model ? { id: saved.model } : undefined);
+@@ -5297,6 +5374,46 @@
+     ).some((option) => option.value === projectDefaultEffort)
+       ? projectDefaultEffort
+       : null;
++  // Host-catalog harnesses (native agy, Grok Build) restore only their model, and
++  // leaving one clears it so its id can't ride into the next harness's launch. Runs
++  // before the native seed below, which then sets the next harness's own model.
++  const previousHostCatalogHarness = useRef<string | null>(null);
++  useEffect(() => {
++    const previous = previousHostCatalogHarness.current;
++    previousHostCatalogHarness.current = hostCatalogHarness;
++    if (hostCatalogHarness === null || sandboxSelected) {
++      if (previous !== null) {
++        setPickedModel("");
++        setPickedEffort("");
++      }
++      return;
++    }
++    const edited =
++      pickerEdits?.agentId === effectiveAgentId && pickerEdits.harness === hostCatalogHarness
++        ? pickerEdits.options
++        : {};
++    const stored = { ...readRememberedHarnessOptions(hostCatalogHarness), ...edited };
++    setPickedModel(
++      stored.model != null && hostCatalogModelOptions.some((model) => model.id === stored.model)
++        ? stored.model
++        : "",
++    );
++    setPickedEffort("");
++    // Reseed on harness or catalog changes only, like the native seed below.
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [hostCatalogHarness, hostCatalogModelOptions, sandboxSelected, readRememberedHarnessOptions]);
++  // A builtin ACP CLI row runs its vendor CLI: drop an Agent SDK pick an older
++  // picker stored for it, so it can't ride the launch as a harness override.
++  useEffect(() => {
++    if (
++      selectedAgent &&
++      isAcpHarnessAgent(selectedAgent) &&
++      !selectedAgent.mine &&
++      pickedHarness !== null
++    ) {
++      handleSetPickedHarness(null, selectedAgent.id);
++    }
++  }, [selectedAgent, pickedHarness, handleSetPickedHarness]);
+   // Seed the harness's knobs from the user's last picks when the selected
+   // harness changes (including the first mount), so a returning user starts a
+   // new session on the options they used last for that harness instead of the
+@@ -6948,6 +7065,7 @@
+       // Codex and Devin pick models outside `modelPicker`, so their pick is pinned by harness.
+       (sandboxHasModelCatalog ||
+         nativeAgentHasCapability(agent, "modelPicker") ||
++        hostCatalogModelHarness(agent) !== null ||
+         nativeHarness === "codex-native" ||
+         nativeHarness === "devin-native") &&
+       submittedModel
+@@ -7099,6 +7217,7 @@
+       const agentSupportsAgySkip = nativeAgentHasCapability(agent, "skipPermissions");
+       const agentSupportsDevinPermission = nativeAgentHasCapability(agent, "devinPermission");
+       const agentSupportsModelPicker = nativeAgentHasCapability(agent, "modelPicker");
++      const agentHostCatalogHarness = hostCatalogModelHarness(agent);
+       const {
+         costControlOverride,
+         routingOwnsModel,
+@@ -7541,13 +7660,16 @@
+       let launchedOptions: HarnessOptions | null = null;
+       if (!smartRoutingHarnessSelected) {
+         launchedOptions = createdHarnessOptions({
+-          harness: selectedNativeHarness,
++          harness: selectedNativeHarness ?? agentHostCatalogHarness,
+           supportsPermissionMode: agentSupportsPermissionMode,
+           supportsDevinMode,
+           supportsApprovalMode: agentSupportsApprovalMode,
+           supportsCursorMode: agentSupportsCursorMode,
+           supportsAgySkipPermissions: agentSupportsAgySkip,
+-          supportsModelPicker: agentSupportsModelPicker || nativeAgent?.harness === "codex-native",
++          supportsModelPicker:
++            agentSupportsModelPicker ||
++            agentHostCatalogHarness !== null ||
++            nativeAgent?.harness === "codex-native",
+           supportsEffortPicker:
+             selectedNativeHarness === "pi-native" || selectedNativeHarness === "codex-native",
+           permissionMode,
+@@ -7562,7 +7684,7 @@
+           costControlMode,
+         });
+         if (launchedOptions !== null) {
+-          writeHarnessOption(selectedNativeHarness, launchedOptions);
++          writeHarnessOption(selectedNativeHarness ?? agentHostCatalogHarness, launchedOptions);
+         }
+       }
+       const launchProjectId = createProjectId;

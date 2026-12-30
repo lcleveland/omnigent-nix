@@ -58,6 +58,19 @@
           excludes = [ "tests/*" ];
           hash = "sha256-0Mh0nca2BvypzvIZPTED8bmgm2jfaBs7U+By743ljZI=";
         })
+        # omnigent-ai/omnigent#18051: antigravity and grok model pickers; web half in patches/web/.
+        (pkgs.fetchpatch {
+          url = "https://github.com/omnigent-ai/omnigent/compare/1307a33f2f9b31eb3cb9b636af7bb615ea9d0ed1...08014802ab78e821e300f5ff5204125e8f05f86d.diff";
+          excludes = [
+            "tests/*"
+            "web/*"
+          ];
+          hash = "sha256-/HspPuAj1FtpFlGOTFw8CPpT979XzK0biaDOp+6plk4=";
+        })
+        # Ours, not upstream yet: jcode forwards the model the way #18051 does grok.
+        # shortcut: the host has no jcode model list, so New Chat gets "unsupported"; add a jcode
+        # branch to _handle_model_options if upstream takes this.
+        ./patches/py/jcode-acp-model.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -73,8 +86,8 @@
                 # fails the build. web-ui.py rewrites the (source-built) web UI's `omni setup` hints the same way.
                 omnigent = prev.omnigent.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
-                    # No fuzz: a patch that no longer applies exactly fails the build.
-                    for p in ${toString pythonPatches}; do
+                    # No fuzz: a patch that no longer applies exactly fails the build. Interpolating each one copies local files to the store.
+                    for p in ${lib.concatMapStringsSep " " (p: "${p}") pythonPatches}; do
                       patch -p1 -F0 --no-backup-if-mismatch -d $out/${final.python.sitePackages} -i $p
                     done
                     d=$out/${final.python.sitePackages}/omnigent/onboarding
@@ -386,6 +399,10 @@
             from omnigent.host.connect import HostProcess
             assert "copilot_model_listing" in inspect.getsource(HostProcess._handle_model_options)
             assert asyncio.run(copilot_model_listing()) == (None, None)
+            # omnigent-ai/omnigent#18051 (+ our jcode patch): grok, jcode and antigravity take a model.
+            from omnigent.models.model_override import harness_supports_model_override as ok
+            assert all(map(ok, ["grok", "jcode", "antigravity-native"]))
+            assert "agy_model_options" in inspect.getsource(HostProcess._handle_model_options)
             '
             touch $out
           '';
