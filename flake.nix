@@ -184,10 +184,11 @@
           # Module wiring, asserted at eval time (nothing is built): a failing case names itself.
           module-wiring =
             let
-              eval =
-                cfg:
+              evalWith =
+                extra: cfg:
                 (lib.nixosSystem {
                   modules = [
+                    extra
                     self.nixosModules.default
                     {
                       boot.isContainer = true;
@@ -204,6 +205,7 @@
                     }
                   ];
                 }).config;
+              eval = evalWith { };
               c = eval {
                 harnesses = lib.genAttrs [ "codex" "opencode" "antigravity" "kimi" ] (_: {
                   enable = true;
@@ -218,6 +220,25 @@
               omni = lib.findFirst (p: lib.getName p == "omnigent") null c.environment.systemPackages;
               unit = c.systemd.user.services.omnigent;
               env = c.environment.sessionVariables;
+              # codex and opencode are already installed elsewhere in this config; kimi isn't
+              elsewhere =
+                evalWith
+                  (
+                    { pkgs, ... }:
+                    {
+                      environment.systemPackages = [ pkgs.codex ];
+                      users.users.alice.packages = [ pkgs.opencode ];
+                    }
+                  )
+                  {
+                    harnesses = lib.genAttrs [ "codex" "opencode" "kimi" ] (_: {
+                      enable = true;
+                    });
+                    service = {
+                      enable = true;
+                      users = [ "alice" ];
+                    };
+                  };
               failedAssertions = cfg: lib.filter (a: !a.assertion) (eval cfg).assertions;
               cases = {
                 "enabled harness binaries are installed" = lib.all (n: lib.elem n names) [
@@ -243,6 +264,18 @@
                     "kimi-code"
                     "opencode"
                   ];
+                "a harness installed elsewhere is not added again" =
+                  lib.count (p: lib.getName p == "codex") elsewhere.environment.systemPackages == 1
+                  && !lib.any (
+                    p: lib.hasInfix "opencode-tmp" (p.buildCommand or "")
+                  ) elsewhere.environment.systemPackages;
+                "skipped harnesses warn" =
+                  lib.any (lib.hasInfix "codex") elsewhere.warnings
+                  && lib.any (w: lib.hasInfix "opencode" w && lib.hasInfix "TMPDIR" w) elsewhere.warnings;
+                "a skipped opencode keeps its env" =
+                  elsewhere.environment.sessionVariables.OMNIGENT_OPENCODE_SKIP_VERSION_CHECK == "1";
+                "skipped harnesses don't restart the service" =
+                  map lib.getName elsewhere.systemd.user.services.omnigent.restartTriggers == [ "kimi-code" ];
                 "service only for listed users" = unit.unitConfig.ConditionUser == [ "|alice" ];
                 "service shares the session env" =
                   unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;

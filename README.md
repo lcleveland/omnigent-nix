@@ -118,6 +118,13 @@ This flake doesn't persist harness state (for example `~/.claude`, `~/.codex`, `
 the directories of the harnesses you use to your impermanence list.
 Changing `harnesses.<family>.package` keeps the toggle's wiring (copilot's SDK uses that CLI).
 
+If your config already installs a harness's binary through `environment.systemPackages`,
+`users.users.<name>.packages` or home-manager's NixOS module, the toggle doesn't install a second
+copy. It uses yours and prints a warning naming the package it matched; the env vars still apply.
+It matches on `meta.mainProgram`. It can't see `nix profile` or standalone home-manager installs,
+or wrappers that drop `meta`. Your own opencode doesn't get the `TMPDIR` wrapper, and copilot's
+SDK keeps its pinned CLI (off `PATH`).
+
 First-run notes:
 - antigravity needs `GEMINI_API_KEY` or one run of `agy` to log in.
 - goose and qwen need a provider configured in their own config first.
