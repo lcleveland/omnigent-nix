@@ -66,16 +66,17 @@ let
   };
 
   # One env for login shells and the service: a mismatch makes `omni` respawn the server.
-  env =
-    lib.optionalAttrs (cfg.features != [ ]) {
-      OMNIGENT_FEATURES = lib.concatStringsSep "," cfg.features;
-    }
-    // lib.optionalAttrs h.opencode.enable {
-      ${opencodeSkip} = "1";
-      # shortcut: a user value replaces this (the assertion below catches a missing entry); merge
-      # comma lists if users need their own passthrough often
-      OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
-    };
+  env = {
+    # harness_install turns on the web UI's harness panel (keys, logins); its installers are
+    # patched out at build time, so nothing can install a harness from there.
+    OMNIGENT_FEATURES = lib.concatStringsSep "," ([ "harness_install" ] ++ cfg.features);
+  }
+  // lib.optionalAttrs h.opencode.enable {
+    ${opencodeSkip} = "1";
+    # shortcut: a user value replaces this (the assertion below catches a missing entry); merge
+    # comma lists if users need their own passthrough often
+    OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
+  };
   sessionEnv = lib.getAttrs (lib.attrNames env) config.environment.sessionVariables;
 in
 {
@@ -132,11 +133,6 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
-      {
-        # The web UI installer runs in the daemon, outside cli-shim.py's reach.
-        assertion = !(lib.elem "harness_install" cfg.features);
-        message = "programs.omnigent.features: harness_install can't work on NixOS; use programs.omnigent.harnesses.";
-      }
       {
         assertion = cfg.service.enable -> cfg.service.users != [ ];
         message = "programs.omnigent.service.users must list who the service runs for.";

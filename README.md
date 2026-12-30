@@ -24,9 +24,11 @@ Run `omni`; it starts its own host daemon and local server (http://127.0.0.1:676
 `omni stop` stops them, or turn on `programs.omnigent.service` to keep them running.
 
 Commands that can't work on a Nix install are removed from this build: `setup`, `upgrade`/`update`,
-`uninstall`, `doctor`, `host enable`/`disable` (the service option replaces them), and omnigent's
-harness and SDK installers (harnesses come from `programs.omnigent.harnesses`). Set provider
-credentials with `omni config`, `omni login` or the web UI.
+`uninstall`, `doctor`, `host enable`/`disable` (the service option replaces them). Nothing in
+omnigent can install a harness: you enable it with `programs.omnigent.harnesses`, then set its key
+in the web UI under **Settings → Harnesses** (Claude, Codex and Pi keys; other harnesses use their
+own login or an env var). The module turns on omnigent's `harness_install` feature for that panel;
+its install actions are patched out at build time.
 
 Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses `kimi-code`,
 `jcode`, `genie`, `github-copilot-cli`, `hermes-agent`), `overlays.default` (`pkgs.omnigent`),

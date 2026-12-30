@@ -57,6 +57,19 @@
               # The SDK's bundled claude (~313 MiB) won't run on NixOS (stub-ld) and is only a
               # fallback when no `claude` is on PATH; users bring claude-code from nixpkgs.
               (final: prev: {
+                # Append the no-install overrides (patches/) to omnigent's own modules, so the daemon
+                # and server get them too; grep first so an upstream rename fails the build.
+                omnigent = prev.omnigent.overrideAttrs (old: {
+                  postInstall = (old.postInstall or "") + ''
+                    d=$out/${final.python.sitePackages}/omnigent/onboarding
+                    for f in harness_install extra_install; do
+                      for fn in $(grep -oP '^def \K\w+' ${./patches}/$f.py); do
+                        grep -q "^def $fn(" $d/$f.py || { echo "omnigent $f.$fn is gone"; exit 1; }
+                      done
+                      cat ${./patches}/$f.py >> $d/$f.py
+                    done
+                  '';
+                });
                 claude-agent-sdk = prev.claude-agent-sdk.overrideAttrs (old: {
                   postInstall = (old.postInstall or "") + ''
                     rm $out/${final.python.sitePackages}/claude_agent_sdk/_bundled/claude
@@ -228,8 +241,7 @@
                   unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
                 "startAtBoot lingers" = c.users.users.alice.linger == true;
                 "the valid config passes its assertions" = lib.all (a: a.assertion) c.assertions;
-                "harness_install feature is refused" =
-                  failedAssertions { features = [ "harness_install" ]; } != [ ];
+                "web UI harness panel is on" = lib.hasInfix "harness_install" env.OMNIGENT_FEATURES;
                 "service needs users" = failedAssertions { service.enable = true; } != [ ];
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
@@ -270,6 +282,14 @@
               if printf '%s\n' "$hosthelp" | grep -qE "^  $c( |$)"; then echo "omni host $c still listed"; exit 1; fi
             done
             ${omnigent}/bin/omni host-service-entry --help
+            # Installers are gone in every process (the daemon never runs cli-shim.py).
+            ${venv}/bin/python -c '
+            from omnigent.onboarding import harness_install as h, extra_install as e
+            assert h.ui_installable_harnesses() == frozenset()
+            assert not h.try_install_harness_cli("anthropic").installed
+            assert "programs.omnigent.harnesses" in h.try_install_harness_cli("anthropic").reason
+            assert e.extra_install_command("copilot")[0] == "sh"
+            ' 
             touch $out
           '';
         };
