@@ -109,6 +109,9 @@
         ./patches/py/local-provider-harnesses.patch
         # Ours: the Pi and Kimi cards read ready on the local provider, as their launches do (#38).
         ./patches/py/local-provider-readiness.patch
+        # Ours, future upstream PR: zygote-forked harnesses see their own --conversation-id, so headless
+        # hermes gets its per-session home (policy hooks, local provider) again.
+        ./patches/py/zygote-runner-argv.patch
         # Ours, future upstream PR: first run needs no key press (terminal theme from env; pi and
         # devin trust the session workspace).
         ./patches/py/first-run-defaults.patch
@@ -846,6 +849,18 @@
             (Path.home() / ".hermes/config.yaml").write_text("model: user\nproviders: {a: {url: user}}\nfallback_providers: [u]\ntelemetry: x\n")
             h = _load_user_hermes_config()
             assert h == {"model": "user", "providers": {"a": {"url": "user"}, "b": {"url": "nix"}}, "fallback_providers": ["u"], "telemetry": "x"}, h
+            '
+            # Zygote-forked harnesses (ours): main(argv) mirrors argv, so hermes and cursor executors
+            # find --conversation-id and headless hermes gets its per-session home.
+            ${venv}/bin/python -c '
+            from omnigent.runtime.harnesses import _runner
+            _runner._configure_logging = lambda *a: None
+            def stop(*a): raise SystemExit(0)
+            _runner._load_harness_app = stop
+            try: _runner.main(["--harness", "hermes", "--module", "m", "--socket", "/x.sock", "--conversation-id", "c1"])
+            except SystemExit: pass
+            from omnigent.inner.hermes_executor import _get_conversation_id
+            assert _get_conversation_id() == "c1", _get_conversation_id()
             '
             # Per-session homes (#48): hermes and opencode pass every user key but the ones the
             # session owns; governed kimi keeps a reviewed allowlist.
