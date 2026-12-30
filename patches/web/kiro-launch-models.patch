@@ -1,0 +1,13 @@
+Ours, not yet upstream (web half): list Kiro models in the new-chat picker over #18051's hostModels path.
+
+--- a/web/src/lib/nativeCodingAgents.ts
++++ b/web/src/lib/nativeCodingAgents.ts
+@@ -210,6 +213,8 @@ export const NATIVE_CODING_AGENTS = [
+     displayName: "Kiro",
+     iconKind: "kiro",
+     sortRank: 50,
++    // `hostModels` lists kiro-cli's models from the host and pins the pick with `--model`.
++    capabilities: ["hostModels"],
+   },
+   {
+     // Antigravity's native CLI (Gemini-family). Mirrors the server's
