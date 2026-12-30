@@ -38,6 +38,7 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
 
 - `programs.omnigent.package`: the omnigent build (defaults to this flake's).
 - `programs.omnigent.features`: `OMNIGENT_FEATURES` names, e.g. `[ "factory" "-claude_osc_status" ]`.
+  Defaults to a starting set of betas (Factory, Canvas, usage pages, the new sidebars); setting it replaces that set.
   They are validated against the packaged release when you rebuild, so a flag an update removed
   fails `nixos-rebuild` instead of omnigent's startup. Changes apply after you log in again.
   Exporting `OMNIGENT_FEATURES` by hand overrides this and restarts the daemon.

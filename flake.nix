@@ -170,9 +170,9 @@
 
       checks.${system} =
         let
-          # The validation derivation the module adds to system.checks for a features list.
+          # The validation derivation the module adds to system.checks for these options.
           featureCheck =
-            features:
+            cfg:
             lib.findFirst (d: d.name == "omnigent-features-check") (throw "no omnigent features check")
               (lib.nixosSystem {
                 modules = [
@@ -180,8 +180,8 @@
                   {
                     programs.omnigent = {
                       enable = true;
-                      inherit features;
-                    };
+                    }
+                    // cfg;
                     boot.isContainer = true;
                     nixpkgs.hostPlatform = system;
                     system.stateVersion = "26.11";
@@ -291,6 +291,7 @@
                 "startAtBoot lingers" = c.users.users.alice.linger == true;
                 "the valid config passes its assertions" = lib.all (a: a.assertion) c.assertions;
                 "web UI harness panel is on" = lib.hasInfix "harness_install" env.OMNIGENT_FEATURES;
+                "default betas include factory" = lib.hasInfix ",factory," env.OMNIGENT_FEATURES;
                 "service needs users" = failedAssertions { service.enable = true; } != [ ];
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
@@ -300,11 +301,14 @@
             else
               throw "module-wiring failed: ${lib.concatStringsSep "; " failed}";
 
-          features-known = featureCheck [ "factory" ];
+          features-known = featureCheck { features = [ "factory" ]; };
+          features-default = featureCheck { };
           # Grep for our own flag name, not upstream's wording, so a reworded error can't break CI.
           features-unknown = pkgs.runCommand "omnigent-features-unknown" { } ''
             grep -F no_such_flag ${
-              pkgs.testers.testBuildFailure (featureCheck [ "no_such_flag" ])
+              pkgs.testers.testBuildFailure (featureCheck {
+                features = [ "no_such_flag" ];
+              })
             }/testBuildFailure.log
             touch $out
           '';
