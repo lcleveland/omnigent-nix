@@ -19,6 +19,9 @@ stdenvNoCC.mkDerivation (f: {
     tag = "v${f.version}";
     hash = "sha256-obF7coSA137GovA86ai7rMkEGYDzccyBUW5+rK/KKk8=";
   };
+  # One patch per upstream PR (fetchpatch, or ../patches/web/<name>.patch), -p1 at the repo root;
+  # drop each when its PR merges. One that stops applying fails the build.
+  patches = [ ];
   pnpmWorkspaces = [ "web" ];
   pnpmDeps = fetchPnpmDeps {
     inherit (f)

@@ -160,7 +160,9 @@ so CI runs on its PR). Read the `[Breaking]` entries in the
 The web UI is built from omnigent's source (so UI features can ship as patches); each host
 fetches its ~815 MiB of npm deps at build time, about 45 s. A Renovate omnigent bump fails
 the build until the UI matches; run `nix run nixpkgs#nix-update -- --flake omnigent-web-ui --version <new version>`
-on the PR branch. If the PR's lock is stale (CI's `uv lock --check` fails), relock:
+on the PR branch. Unmerged upstream PRs ship as patches (`pythonPatches` in `flake.nix`, `patches` in
+`pkgs/omnigent-web-ui.nix`, local files in `patches/web/`): drop each when its PR merges; one that
+stops applying fails the build, so rebase it or drop it. If the PR's lock is stale (CI's `uv lock --check` fails), relock:
 
 ```sh
 nix shell nixpkgs#uv nixpkgs#python313 -c uv lock --upgrade-package omnigent --python-preference only-system
