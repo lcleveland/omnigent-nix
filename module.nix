@@ -194,6 +194,12 @@ let
     # comma lists if users need their own passthrough often
     OMNIGENT_RUNNER_ENV_PASSTHROUGH = lib.mkDefault opencodeSkip;
   }
+  // lib.optionalAttrs (cfg.terminalTheme != null) {
+    OMNIGENT_TERMINAL_THEME = cfg.terminalTheme;
+  }
+  // lib.optionalAttrs (!cfg.trustWorkspace) {
+    OMNIGENT_TRUST_WORKSPACE = "0";
+  }
   // lib.optionalAttrs (cfg.localProvider.default != "auto") {
     OMNIGENT_LOCAL_PROVIDER = cfg.localProvider.default;
   }
@@ -295,6 +301,24 @@ in
         };
       }
     ) harnessAttrs;
+    terminalTheme = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.enum [
+          "dark"
+          "light"
+        ]
+      );
+      default = "dark";
+      description = "Theme `omnigent attach` uses until `/theme` saves one; null shows the first-run picker.";
+    };
+    trustWorkspace = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Pi and devin sessions trust the workspace omnigent picked, as claude, codex, cursor and kimi
+        sessions always do; set false to get their trust prompts back.
+      '';
+    };
     localProvider = {
       default = lib.mkOption {
         type = lib.types.enum ([ "auto" ] ++ lib.attrNames localPorts);

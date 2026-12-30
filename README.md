@@ -63,6 +63,8 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
   11434, 8000, 1234, 8080). See [Local provider](#local-provider).
 - `programs.omnigent.harnesses.<family>.localProvider` (default `true`, for the families in the
   [Local provider](#local-provider) table): set it `false` to keep that harness off the local provider.
+- `programs.omnigent.terminalTheme` (default `"dark"`) and `programs.omnigent.trustWorkspace`
+  (default `true`): see [First run](#first-run).
 - `programs.omnigent.service.{enable,users,startAtBoot}`: a systemd user service running
   `omni host-service-entry --local` for the listed `users` (required). It starts at login, or at
   boot with `startAtBoot = true` (enables linger for those users; keyring keys can't be read until
@@ -206,6 +208,35 @@ The bubblewrap sandbox (agents with `os_env` and no `sandbox.type`) also gets `/
 `/run/current-system` and `/etc/static` read-only, or nothing can start inside it on NixOS. So
 sandboxed agents can read anything in the store: keep secrets out of it (sops-nix/agenix files
 under `/run/secrets` stay hidden).
+
+## First run
+
+Enable a harness, pick a model and send a message: by default nothing in a session terminal waits
+for a key press. Each first-run prompt gets the harness's own default (telemetry off) from the
+per-session config, env or flags omnigent already builds; your own harness files are never
+written, so this holds with impermanence. An answer you already gave wins.
+
+| harness | prompt | default supplied |
+|---|---|---|
+| omnigent (`omnigent attach`) | "Choose your theme" | `terminalTheme` (`"dark"`; `null` shows the picker) |
+| claude | onboarding (theme), folder trust, auto-mode and fullscreen offers | accepted / dismissed (upstream) |
+| codex | project trust, model migration, "Sign in with ChatGPT" | trusted, acknowledged, skipped via omnigent's provider (upstream) |
+| hermes | "Help improve Hermes?" | "No thanks" (set `harnesses.hermes.settings.telemetry.shared_metrics.enabled = true` to opt in) |
+| pi | project trust (repos with `.pi/` resources or `.agents/skills`) | trusted (`--approve`) unless `trustWorkspace = false` |
+| devin | "Do you trust the authors of this directory?" | trusted (`--respect-workspace-trust false`) unless `trustWorkspace = false` |
+| goose | "Help improve goose?" | no (`GOOSE_TELEMETRY_OFF`, upstream) |
+| cursor, kimi | workspace trust | accepted (upstream) |
+| antigravity | onboarding wizard | marked complete (upstream) |
+| qwen, opencode | none found (qwen folder trust is off by default; nixpkgs opencode has auto-update off) | n/a |
+| jcode, grok, copilot, genie | none: they run over ACP/SDK, not a terminal | n/a |
+| kiro | none verified (closed-source binary) | unverified |
+
+A sign-in is the one prompt left: on the local provider (see [Local provider](#local-provider)) pi,
+opencode, goose, qwen, kimi, hermes, copilot and codex start with no login. claude, cursor, kiro,
+devin, antigravity, jcode, grok and genie need their own credential.
+
+`trustWorkspace = false` brings back pi's and devin's trust prompts; claude, codex, cursor and kimi
+always trust the session workspace. A trust flag in an agent's own launch args wins either way.
 
 ## Updating
 
