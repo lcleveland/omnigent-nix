@@ -30,6 +30,73 @@ let
     jcode = "jcode";
     copilot = "github-copilot-cli";
   };
+  # family -> narrowest home dir holding the settings it edits (#49).
+  harnessHomes = {
+    claude = ".claude";
+    codex = ".codex";
+    pi = ".pi/agent";
+    opencode = ".config/opencode";
+    qwen = ".qwen";
+    goose = ".config/goose";
+    kimi = ".kimi-code";
+    hermes = ".hermes";
+    cursor = ".cursor";
+    kiro = ".kiro/settings";
+    antigravity = ".gemini/antigravity-cli";
+    devin = ".config/devin";
+    genie = ".genie";
+    grok = ".grok";
+    jcode = ".jcode";
+    copilot = ".copilot";
+  };
+  # Families whose native config is toml or yaml; json elsewhere, so unsupported ones still type-check
+  # and reach the "unavailable" assertion.
+  settingsFormats = lib.mapAttrs (_: _: pkgs.formats.json { }) harnessAttrs // {
+    codex = pkgs.formats.toml { };
+    kimi = pkgs.formats.toml { };
+    hermes = pkgs.formats.yaml { };
+  };
+  # family -> /etc layer that sits under the user file (#51); every other family is unavailable.
+  # omnigent/<f>.<ext> is read by omnigent's session builders (patches/py/harness-defaults.patch).
+  settingsEtc = {
+    codex = "codex/config.toml";
+    qwen = "qwen-code/system-defaults.json";
+    devin = "omnigent/devin.json";
+    opencode = "omnigent/opencode.json";
+    kimi = "omnigent/kimi.toml";
+    hermes = "omnigent/hermes.yaml";
+  };
+  keys = import ./harness-settings.nix;
+  toGlob = g: lib.splitString "." (lib.replaceStrings [ "[]" ] [ ".[]" ] g);
+  # Does glob match a prefix of path, so everything under a secret key counts too?
+  globMatch =
+    g: p:
+    g == [ ]
+    || (lib.head g == "**" && (globMatch (lib.tail g) p || (p != [ ] && globMatch g (lib.tail p))))
+    || (
+      p != [ ]
+      && (lib.head g == lib.head p || (lib.head g == "*" && lib.head p != "[]"))
+      && globMatch (lib.tail g) (lib.tail p)
+    );
+  leafPaths =
+    p: v:
+    if lib.isAttrs v && !lib.isDerivation v then
+      lib.concatLists (lib.mapAttrsToList (k: leafPaths (p ++ [ k ])) v)
+    else if lib.isList v then
+      lib.concatMap (leafPaths (p ++ [ "[]" ])) v
+    else
+      [ p ];
+  # shortcut: refuses `$VAR` references in secret paths too; allow the exact reference syntaxes if users ask
+  secretLeaves =
+    f:
+    map (lib.concatStringsSep ".") (
+      lib.filter (
+        p: lib.any (g: globMatch (toGlob g) p) (keys.secretGlobs.common ++ keys.secretGlobs.${f})
+      ) (leafPaths [ ] h.${f}.settings)
+    );
+  qwenFixedLists = lib.filter (
+    k: lib.attrByPath (lib.splitString "." k) [ ] h.qwen.settings != [ ]
+  ) keys.qwenListMergePaths;
   # Families whose omnigent harness is an SDK built into the venv.
   sdkExtras = [
     "antigravity"
@@ -119,6 +186,38 @@ in
     harnesses = lib.mapAttrs (family: attr: {
       enable = lib.mkEnableOption "the ${family} harness";
       package = lib.mkPackageOption pkgs attr { };
+      settings = lib.mkOption {
+        inherit (settingsFormats.${family}) type;
+        default = { };
+        description =
+          if settingsEtc ? ${family} then
+            ''
+              ${family} defaults, written to `/etc/${settingsEtc.${family}}`. ${
+                if lib.hasPrefix "omnigent/" settingsEtc.${family} then
+                  "They apply only inside omnigent sessions, merged"
+                else
+                  "They apply outside omnigent too, and sit"
+              } under the user's own file, so web UI and in-harness edits
+              win. Project files, `-c` flags and omnigent's session `model` can also beat them.${
+                lib.optionalString
+                  (lib.elem family [
+                    "opencode"
+                    "hermes"
+                  ])
+                  " A session only gets the model and provider keys${
+                     lib.optionalString (family == "opencode") " and plugins"
+                   } from this file; other keys don't reach it yet."
+              }
+              No secrets: the Nix store is world-readable, so keys, tokens and every `env`/`headers`
+              value are refused at eval.${
+                lib.optionalString (
+                  family == "qwen"
+                ) " Lists at qwen's concat/union merge paths are refused too: users could never remove them."
+              }
+            ''
+          else
+            "Nix defaults unavailable for ${family}; set it in the web UI. Any value fails eval.";
+      };
     }) harnessAttrs;
     features = lib.mkOption {
       type = lib.types.listOf (lib.types.strMatching "-?[a-z0-9_]+");
@@ -177,6 +276,21 @@ in
         chat.db's WAL files live beside it.
       '';
     };
+    harnessHomePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      # Skipped harnesses (installed elsewhere) count: their dir still holds the settings.
+      default = map (f: harnessHomes.${f}) (lib.filter (f: h.${f}.enable) (lib.attrNames harnessAttrs));
+      defaultText = lib.literalMD "the config dirs of the enabled harnesses";
+      readOnly = true;
+      description = ''
+        Home-relative config directories of the enabled harnesses, so settings changed in the
+        web UI survive a reboot on an impermanence setup. Not part of `persistedHomePaths`:
+        wire it in yourself. These directories hold credentials and session logs.
+        `~/.claude.json` is a file and isn't covered. Drop directories you already persist
+        (impermanence rejects duplicates), e.g.
+        `lib.subtractLists [ ".claude" ] config.programs.omnigent.harnessHomePaths`.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -191,9 +305,25 @@ in
           -> lib.elem opencodeSkip (lib.splitString "," sessionEnv.OMNIGENT_RUNNER_ENV_PASSTHROUGH);
         message = "OMNIGENT_RUNNER_ENV_PASSTHROUGH must include ${opencodeSkip} for the opencode harness.";
       }
-    ];
+      {
+        assertion = qwenFixedLists == [ ];
+        message = "programs.omnigent.harnesses.qwen.settings: lists at ${lib.concatStringsSep ", " qwenFixedLists} merge into the user's and could never be removed; set them in the web UI.";
+      }
+    ]
+    ++ lib.mapAttrsToList (f: _: {
+      assertion = h.${f}.settings == { } || settingsEtc ? ${f};
+      message = "Nix defaults unavailable for ${f}; set it in the web UI (programs.omnigent.harnesses.${f}.settings).";
+    }) harnessAttrs
+    ++ lib.mapAttrsToList (f: _: {
+      assertion = secretLeaves f == [ ];
+      message = "programs.omnigent.harnesses.${f}.settings: ${lib.concatStringsSep ", " (secretLeaves f)} hold secrets, and the Nix store is world-readable; set them in the web UI.";
+    }) settingsEtc;
 
     environment.systemPackages = [ finalPackage ] ++ harnessSlots;
+    environment.etc = lib.mapAttrs' (
+      f: path:
+      lib.nameValuePair path { source = settingsFormats.${f}.generate "${f}-settings" h.${f}.settings; }
+    ) (lib.filterAttrs (f: _: h.${f}.settings != { }) settingsEtc);
     warnings = map (
       x:
       "programs.omnigent.harnesses.${x.f}: using ${lib.getName x.theirs} from elsewhere in your config instead of installing it again"

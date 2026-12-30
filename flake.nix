@@ -84,6 +84,9 @@
         ./patches/py/config-launch-models.patch
         # Ours, not upstream yet: in-session model picker for Copilot. Web half in patches/web/.
         ./patches/py/copilot-session-models.patch
+        # Ours, future upstream PR: /etc/omnigent/<family>.<ext> deep-merged under the user file
+        # in the devin, opencode, kimi and hermes session builders (#51).
+        ./patches/py/harness-defaults.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -297,6 +300,16 @@
                     };
                   };
               failedAssertions = cfg: lib.filter (a: !a.assertion) (eval cfg).assertions;
+              # Does a failed assertion mention needle?
+              failsWith = needle: cfg: lib.any (a: lib.hasInfix needle a.message) (failedAssertions cfg);
+              defaults = eval {
+                harnesses.codex.settings = {
+                  model = "o3";
+                  model_providers.x.env_key = "X_KEY"; # names a variable: fine
+                };
+                harnesses.qwen.settings.context.fileName = [ "A.md" ]; # a replace list: fine
+                harnesses.devin.settings.theme = "dark";
+              };
               cases = {
                 "enabled harness binaries are installed" = lib.all (n: lib.elem n names) [
                   "codex"
@@ -333,6 +346,19 @@
                   elsewhere.environment.sessionVariables.OMNIGENT_OPENCODE_SKIP_VERSION_CHECK == "1";
                 "skipped harnesses don't restart the service" =
                   map lib.getName elsewhere.systemd.user.services.omnigent.restartTriggers == [ "kimi-code" ];
+                "harnessHomePaths lists enabled families' dirs" =
+                  c.programs.omnigent.harnessHomePaths == [
+                    ".gemini/antigravity-cli"
+                    ".codex"
+                    ".kimi-code"
+                    ".config/opencode"
+                  ];
+                "skipped harnesses keep their home dir" =
+                  elsewhere.programs.omnigent.harnessHomePaths == [
+                    ".codex"
+                    ".kimi-code"
+                    ".config/opencode"
+                  ];
                 "service only for listed users" = unit.unitConfig.ConditionUser == [ "|alice" ];
                 "service shares the session env" =
                   unit.environment.OMNIGENT_RUNNER_ENV_PASSTHROUGH == env.OMNIGENT_RUNNER_ENV_PASSTHROUGH;
@@ -341,6 +367,35 @@
                 "web UI harness panel is on" = lib.hasInfix "harness_install" env.OMNIGENT_FEATURES;
                 "default betas include factory" = lib.hasInfix ",factory," env.OMNIGENT_FEATURES;
                 "service needs users" = failedAssertions { service.enable = true; } != [ ];
+                "codex and qwen defaults render to their system layers" =
+                  "${defaults.environment.etc."codex/config.toml".source}"
+                  == "${(pkgs.formats.toml { }).generate "codex-settings" {
+                    model = "o3";
+                    model_providers.x.env_key = "X_KEY";
+                  }}"
+                  &&
+                    "${defaults.environment.etc."qwen-code/system-defaults.json".source}"
+                    == "${(pkgs.formats.json { }).generate "qwen-settings" { context.fileName = [ "A.md" ]; }}";
+                "no settings, no system layer" = !(c.environment.etc ? "codex/config.toml");
+                "env_key and replace lists pass" = lib.all (a: a.assertion) defaults.assertions;
+                "claude settings are refused" = failsWith "Nix defaults unavailable for claude" {
+                  harnesses.claude.settings.model = "x";
+                };
+                "a codex provider token is refused" = failsWith "model_providers.x.experimental_bearer_token" {
+                  harnesses.codex.settings.model_providers.x.experimental_bearer_token = "sk";
+                };
+                "free-form env values are refused" = failsWith "mcpServers.a.env.TOKEN" {
+                  harnesses.qwen.settings.mcpServers.a.env.TOKEN = "t";
+                };
+                "a qwen list at a union path is refused" = failsWith "permissions.allow" {
+                  harnesses.qwen.settings.permissions.allow = [ "Bash" ];
+                };
+                "devin defaults render to /etc/omnigent" =
+                  "${defaults.environment.etc."omnigent/devin.json".source}"
+                  == "${(pkgs.formats.json { }).generate "devin-settings" { theme = "dark"; }}";
+                "a hermes provider key is refused" = failsWith "providers.x.api_key" {
+                  harnesses.hermes.settings.providers.x.api_key = "sk";
+                };
               };
               failed = lib.attrNames (lib.filterAttrs (_: ok: !ok) cases);
             in
@@ -360,6 +415,25 @@
             }/testBuildFailure.log
             touch $out
           '';
+
+          # The Nix copy of qwen's concat/union paths matches the shipped bundle's own schema.
+          qwen-merge-paths =
+            let
+              q = pkgs.qwen-code;
+            in
+            pkgs.runCommand "omnigent-qwen-merge-paths" { } ''
+              export HOME=$TMPDIR
+              chunk=$(grep -l 'function getSettingsSchema(' ${q}/share/qwen-code/chunks/*.js)
+              $(sed -n '1s/^#!//p' ${q}/bin/qwen) --input-type=module -e "
+                const { getSettingsSchema } = await import('$chunk');
+                const walk = (s, p) => Object.entries(s || {}).flatMap(([k, v]) => [
+                  ...(['concat', 'union'].includes(v.mergeStrategy) ? [[...p, k].join('.')] : []),
+                  ...walk(v.properties, [...p, k])]);
+                walk(getSettingsSchema(), []).forEach((p) => console.log(p));" | LC_ALL=C sort > bundle
+              printf '%s\n' ${lib.escapeShellArgs (import ./harness-settings.nix).qwenListMergePaths} | LC_ALL=C sort > nix
+              diff nix bundle
+              touch $out
+            '';
 
           # Only the two CLIs, no bundled claude, and nixpkgs tmux wins over a tmux shim on PATH.
           package-surface = pkgs.runCommand "omnigent-package-surface" { } ''
@@ -471,6 +545,38 @@
             # Ours: Copilot sessions get the in-session picker; the next turn takes the pick.
             from omnigent.server.routes._sessions.orchestration import _fetch_model_options
             assert "copilot_model_listing" in inspect.getsource(mr) and "\"copilot\"" in inspect.getsource(_fetch_model_options)
+            '
+            # Harness defaults (ours): a defaults file sits under the user file in the real session
+            # builders. User key wins, Nix-only key present, lists replaced.
+            mkdir -p defaults user/devin user/opencode user/kimi $HOME/.hermes
+            export OMNIGENT_HARNESS_DEFAULTS_DIR=$PWD/defaults XDG_CONFIG_HOME=$PWD/user KIMI_CODE_HOME=$PWD/user/kimi
+            echo '{"theme": "nix", "nixOnly": 1, "list": ["n"]}' > defaults/devin.json
+            echo '{"theme": "user", "list": ["u"]}' > user/devin/config.json
+            echo '{"model": "nix/m", "plugins": ["n"], "providers": {"p": {"name": "nix"}}}' > defaults/opencode.json
+            echo '{"plugins": ["u"], "providers": {"p": {"name": "user"}}}' > user/opencode/opencode.json
+            printf 'default_model = "nix"\nthinking = true\nlist = ["n"]\n' > defaults/kimi.toml
+            printf 'default_model = "user"\nlist = ["u"]\n' > user/kimi/config.toml
+            printf 'model: nix\nproviders: {a: {url: nix}, b: {url: nix}}\nfallback_providers: [n]\n' > defaults/hermes.yaml
+            ${venv}/bin/python -c '
+            import json, tomllib
+            from pathlib import Path
+            from omnigent.harnesses.devin_native.bridge import write_devin_session_config
+            from omnigent.harnesses.opencode_native.provider import _read_user_opencode_config
+            from omnigent.harnesses.kimi_native.credentials import build_kimi_session_home
+            from omnigent.harnesses.hermes_native.bridge import _load_user_hermes_config
+            d = json.loads(write_devin_session_config(Path("bridge"), hook_command="h").read_text())
+            assert (d["theme"], d["nixOnly"], d["list"]) == ("user", 1, ["u"]), d
+            o = _read_user_opencode_config()
+            assert (o["providers"]["p"]["name"], o["model"], o["plugins"]) == ("user", "nix/m", ["u"]), o
+            build_kimi_session_home(Path("kimi-session"), bridge_dir=Path("bridge"))
+            k = tomllib.loads(Path("kimi-session/config.toml").read_text())
+            assert (k["default_model"], k["thinking"], k["list"]) == ("user", True, ["u"]), k
+            assert any(h["event"] == "PreToolUse" for h in k["hooks"])
+            # Without a user file the defaults still reach the session.
+            assert _load_user_hermes_config()["model"] == "nix"
+            (Path.home() / ".hermes/config.yaml").write_text("model: user\nproviders: {a: {url: user}}\nfallback_providers: [u]\ntelemetry: x\n")
+            h = _load_user_hermes_config()
+            assert h == {"model": "user", "providers": {"a": {"url": "user"}, "b": {"url": "nix"}}, "fallback_providers": ["u"]}, h
             '
             touch $out
           '';

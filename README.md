@@ -43,6 +43,19 @@ Outputs: `packages.x86_64-linux.{default,omnigent}` (plus the in-flake harnesses
   fails `nixos-rebuild` instead of omnigent's startup. Changes apply after you log in again.
   Exporting `OMNIGENT_FEATURES` by hand overrides this and restarts the daemon.
 - `programs.omnigent.harnesses.<family>.{enable,package}`: see [Harnesses](#harnesses).
+- `programs.omnigent.harnesses.<family>.settings`: Nix defaults for a harness's own settings, in its
+  format. codex (`/etc/codex/config.toml`) and qwen (`/etc/qwen-code/system-defaults.json`) take
+  them system-wide: they apply outside omnigent too. devin, opencode, kimi and hermes take them in
+  `/etc/omnigent/<family>.{json,toml,yaml}`, which apply only inside omnigent sessions (omnigent
+  merges them when it builds the session config; opencode and hermes sessions only carry the model
+  and provider keys, plus opencode plugins; kimi's reach only interactive kimi sessions, not
+  headless `kimi -p` or governed ACP runs). All sit under each user's own file, so edits in the
+  web UI or the harness win. Project files, `-c` flags and omnigent's session `model` can also
+  beat them. Every other family fails eval ("Nix defaults unavailable"); set those
+  in the web UI. No secrets: the Nix store is world-readable, so API keys, tokens and every value
+  under an `env` or `headers` map are refused at eval (name a variable with `env_key` and the like
+  instead). qwen lists at its concat/union merge paths (`permissions.allow`, `hooks.*`, …) are
+  refused too, because users could never remove them.
 - `programs.omnigent.service.{enable,users,startAtBoot}`: a systemd user service running
   `omni host-service-entry --local` for the listed `users` (required). It starts at login, or at
   boot with `startAtBoot = true` (enables linger for those users; keyring keys can't be read until
@@ -74,9 +87,22 @@ or with plain nix-community/impermanence:
 environment.persistence."/persist".users.<name>.directories = config.programs.omnigent.persistedHomePaths;
 ```
 
-Don't also list `.omnigent` yourself: impermanence fails on duplicate paths. This flake does not
-persist harness state (`~/.claude`, `~/.codex`, ...): that belongs to those tools. itera already
-persists `~/.claude`; add `.codex` yourself if you use codex.
+Don't also list `.omnigent` yourself: impermanence fails on duplicate paths.
+
+Harness settings you change in the web UI live in each harness's own config dir (`~/.codex`,
+`~/.config/opencode`, ...). `programs.omnigent.harnessHomePaths` lists those dirs for the
+harnesses you enabled. It's separate from `persistedHomePaths` because impermanence rejects
+duplicate dirs and you may already persist some. Drop those first (itera already persists
+`~/.claude`):
+
+```nix
+itera.impermanence.users.<name>.directories =
+  config.programs.omnigent.persistedHomePaths
+  ++ lib.subtractLists [ ".claude" ] config.programs.omnigent.harnessHomePaths;
+```
+
+These dirs hold credentials and session logs, so persisting them keeps those too. `~/.claude.json`
+is a file and isn't covered.
 
 Secrets: with a secret service running (itera enables gnome-keyring, persisted under
 `~/.local/share`) provider keys go to the keyring; without one, to `~/.omnigent/secrets.json`.
@@ -115,8 +141,8 @@ programs.omnigent.harnesses = {
 | jcode | this flake, `jcode` | `jcode` |
 | copilot | this flake, `github-copilot-cli` 1.0.112 (unfree) + SDK | `copilot` |
 
-This flake doesn't persist harness state (for example `~/.claude`, `~/.codex`, `~/.hermes`); add
-the directories of the harnesses you use to your impermanence list.
+To keep harness settings on an impermanence host, see `harnessHomePaths` under
+[Impermanence](#impermanence).
 Changing `harnesses.<family>.package` keeps the toggle's wiring (copilot's SDK uses that CLI).
 
 If your config already installs a harness's binary through `environment.systemPackages`,
