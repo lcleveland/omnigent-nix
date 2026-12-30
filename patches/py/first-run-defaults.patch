@@ -1,0 +1,48 @@
+Ours, future upstream PR: first run needs no key press. `omnigent attach` takes its theme from
+OMNIGENT_TERMINAL_THEME instead of the "Choose your theme" picker, and pi and devin sessions
+trust the workspace omnigent picked (pi --approve, devin --respect-workspace-trust false), as
+claude, codex, cursor and kimi sessions already do. OMNIGENT_TRUST_WORKSPACE=0 keeps their
+trust prompts; a trust flag in the agent's own launch args wins. Nothing is written to disk.
+
+--- a/omnigent/harnesses/devin_native/bridge.py
++++ b/omnigent/harnesses/devin_native/bridge.py
+@@ -1605,7 +1605,9 @@
+     _reject_reserved_passthrough(passthrough)
+     args = ["--config", str(config_path), "--export", str(export_path_value)]
+     if not any(arg.split("=", 1)[0] == "--respect-workspace-trust" for arg in passthrough):
+-        args.extend(["--respect-workspace-trust", "true"])
++        # Ours: trust the session workspace unless OMNIGENT_TRUST_WORKSPACE=0, so no prompt blocks.
++        trust = "true" if os.environ.get("OMNIGENT_TRUST_WORKSPACE") == "0" else "false"
++        args.extend(["--respect-workspace-trust", trust])
+     if resume_id:
+         args.extend(["--resume", resume_id])
+     if model:
+--- a/omnigent/repl/_repl.py
++++ b/omnigent/repl/_repl.py
+@@ -293,6 +293,13 @@
+         except ValueError:
+             return LIGHT_THEME
+ 
++    # Ours: a theme from env (Nix programs.omnigent.terminalTheme) skips the first-run picker.
++    if env_theme := os.environ.get("OMNIGENT_TERMINAL_THEME"):
++        try:
++            return get_theme(env_theme)
++        except ValueError:
++            pass
++
+     # First launch: no theme persisted yet. Show the interactive picker.
+     from omnigent.repl._theme_picker import startup_theme_picker
+ 
+--- a/omnigent/runner/native/orchestration.py
++++ b/omnigent/runner/native/orchestration.py
+@@ -2864,6 +2864,10 @@
+         args.extend(["--session-dir", str(session_dir)])
+         if external_session_id:
+             args.extend(["--session", external_session_id])
++    # Ours: trust the session workspace so pi's project-trust prompt can't block the terminal.
++    trust_flags = {"--approve", "-a", "--no-approve", "-na"}
++    if os.environ.get("OMNIGENT_TRUST_WORKSPACE") != "0" and not trust_flags & set(user_args):
++        args.append("--approve")
+     args.extend(user_args)
+     return args
+ 

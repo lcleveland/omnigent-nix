@@ -112,6 +112,9 @@
         # Ours, future upstream PR: zygote-forked harnesses see their own --conversation-id, so headless
         # hermes gets its per-session home (policy hooks, local provider) again.
         ./patches/py/zygote-runner-argv.patch
+        # Ours, future upstream PR: first run needs no key press (terminal theme from env; pi and
+        # devin trust the session workspace).
+        ./patches/py/first-run-defaults.patch
       ];
       pythonSet =
         (pkgs.callPackage pyproject-nix.build.packages { python = pkgs.python313; }).overrideScope
@@ -433,6 +436,21 @@
                       users = [ "alice" ];
                     };
                   }).systemd.user.services.omnigent.environment.OMNIGENT_HERMES_LOCAL_PROVIDER == "0";
+                "first run defaults: dark theme, trusted workspace" =
+                  env.OMNIGENT_TERMINAL_THEME == "dark" && !(env ? OMNIGENT_TRUST_WORKSPACE);
+                "first run options reach the service" =
+                  let
+                    e =
+                      (eval {
+                        terminalTheme = null;
+                        trustWorkspace = false;
+                        service = {
+                          enable = true;
+                          users = [ "alice" ];
+                        };
+                      }).systemd.user.services.omnigent.environment;
+                  in
+                  !(e ? OMNIGENT_TERMINAL_THEME) && e.OMNIGENT_TRUST_WORKSPACE == "0";
                 "local provider defaults set no env" =
                   !(lib.any (n: lib.hasInfix "LOCAL_PROVIDER" n) (lib.attrNames env));
                 "local provider kind, ports and opt-outs reach the service" =
@@ -621,6 +639,20 @@
             # Ours: Copilot sessions get the in-session picker; the next turn takes the pick.
             from omnigent.server.routes._sessions.orchestration import _fetch_model_options
             assert "copilot_model_listing" in inspect.getsource(mr) and "\"copilot\"" in inspect.getsource(_fetch_model_options)
+            # Ours: first run needs no key press. The env theme skips the picker and writes nothing;
+            # pi and devin trust the session workspace unless the user or OMNIGENT_TRUST_WORKSPACE=0 says no.
+            import os
+            from pathlib import Path
+            from omnigent.repl._repl import _load_startup_theme
+            os.environ["OMNIGENT_TERMINAL_THEME"] = "dark"
+            assert _load_startup_theme().name == "dark" and not (Path.home() / ".omnigent/config.yaml").exists()
+            pi = lambda a: o._build_pi_native_args(terminal_launch_args=a, extension_path=Path("e"), session_dir=Path("s"), external_session_id=None)
+            from omnigent.harnesses.devin_native.bridge import build_devin_launch_args
+            devin = lambda a: build_devin_launch_args(a, config_path=Path("c"), export_path_value=Path("x"))
+            assert "--approve" in pi([]) and "--approve" not in pi(["-na"])
+            assert devin([])[devin([]).index("--respect-workspace-trust") + 1] == "false"
+            os.environ["OMNIGENT_TRUST_WORKSPACE"] = "0"
+            assert "--approve" not in pi([]) and devin([])[devin([]).index("--respect-workspace-trust") + 1] == "true"
             '
             # Ours (#38): with no hermes config or cache, the picker lists hermes's own snapshot for
             # the provider hermes resolves; no provider means no list, never a broken one.
